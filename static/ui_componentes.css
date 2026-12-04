@@ -108,6 +108,15 @@ dialog.tx-lightbox[open] img { animation: tx-ampliar .22s cubic-bezier(.2, .8, .
 .tx-tema[data-tema="manglar"] { --c: #9a5419; }
 .tx-tema[data-tema="volcan"] { --c: #a23b2c; }
 .tx-tema[data-tema="paramo"] { --c: #5e4785; }
+.tx-tema[data-tema="menta"] { --c: #23806f; }
+.tx-tema[data-tema="rosado"] { --c: #b23c6b; }
+.tx-tema[data-tema="malva"] { --c: #9b4a82; }
+.tx-tema[data-tema="durazno"] { --c: #b45a3c; }
+.tx-tema[data-tema="negro"] { --c: #1f2326; }
+.tx-tema[data-tema="grafito"] { --c: #3b434b; }
+.tx-tema[data-tema="medianoche"] { --c: #1d2d4d; }
+.tx-tema[data-tema="burdeos"] { --c: #6b1f2e; }
+.tx-tema[data-tema="whisky"] { --c: #7a4a21; }
 
 /* lista etiqueta/valor (ficha del usuario) */
 .tx-ficha { display: grid; grid-template-columns: max-content 1fr; gap: var(--e2) var(--e5); margin: 0; }
@@ -153,3 +162,10 @@ input[type=file]::file-selector-button { margin: 0 var(--e3) 0 0; padding: 8px 1
 input[type=file]::file-selector-button:hover { background: var(--tema-fuerte); }
 input[type=file]:active::file-selector-button { transform: scale(.97); }
 @media (prefers-reduced-motion: reduce) { input[type=file], input[type=file]::file-selector-button { transition: none; } }
+
+/* pestañas de grupos de temas (Mi perfil) */
+.tx-temas-tabs { display: flex; gap: var(--e1); margin: var(--e3) 0 var(--e4); padding: 4px; background: var(--fondo-2); border-radius: var(--pildora); width: fit-content; max-width: 100%; overflow-x: auto; }
+.tx-temas-tabs button { border: 0; background: none; min-height: 36px; padding: 0 var(--e4); border-radius: var(--pildora); color: var(--texto-2); font-weight: 600; font-size: var(--t-s); white-space: nowrap; cursor: pointer; }
+.tx-temas-tabs button[aria-selected="true"] { background: var(--tema); color: #fff; }
+.tx-temas-tabs button:focus-visible { outline: 3px solid var(--tema); outline-offset: 2px; }
+.tx-temas[hidden] { display: none; }

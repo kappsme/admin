@@ -61,7 +61,7 @@ def login():
 POLITICA_VERSION = "2026-11-19"
 EDAD_MINIMA = 18
 TX_PRIVACIDAD_URL = (os.getenv("TX_BASE_URL") or "https://kapps.me/tx").rstrip("/") + "/privacidad"
-TEMAS = ("bosque", "arrecife", "manglar", "volcan", "paramo")
+TEMAS = ("bosque", "arrecife", "manglar", "volcan", "paramo", "menta", "rosado", "malva", "durazno", "negro", "grafito", "medianoche", "burdeos", "whisky")
 
 
 def _hoy():

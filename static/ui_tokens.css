@@ -1,7 +1,7 @@
 /* Tokens de diseño compartidos por TODOS los módulos de TX (Taller, Tienda, Crédito, Inventario, Despacho, Barberías)
    y por la app Admin (copia en ../admin/static/ui_tokens.css: mantener iguales).
    Mundo visual "billetes de colones": papel claro, tinta verde-negra y una banda del color del tema con filigrana
-   (static/ui_guilloche.svg). Cada usuario elige uno de 5 temas: <html data-tema="bosque|arrecife|manglar|volcan|paramo">.
+   (static/ui_guilloche.svg). Cada usuario elige un tema (5 básicos + grupos Belleza y Barbería): <html data-tema="bosque|arrecife|…">.
    Los componentes SOLO usan estas variables. Guía: docs/diseno.md */
 :root {
   --fondo: #ffffff;          /* papel: tarjetas, tablas, ventanas */
@@ -50,6 +50,18 @@
 [data-tema="manglar"]  { --tema: #9a5419; --tema-fuerte: #774012; --tema-suave: #f6eadd; --tema-tinta: #6a3a10; --tema-rgb: 154, 84, 25; }
 [data-tema="volcan"]   { --tema: #a23b2c; --tema-fuerte: #7f2e22; --tema-suave: #f6e4e1; --tema-tinta: #6f271d; --tema-rgb: 162, 59, 44; }
 [data-tema="paramo"]   { --tema: #5e4785; --tema-fuerte: #483667; --tema-suave: #ece7f3; --tema-tinta: #3f2f5c; --tema-rgb: 94, 71, 133; }
+
+/* TEMAS ADICIONALES, en dos grupos. «Belleza»: menta y rosados; «Barbería»: negros y oscuros. Cada uno trae su fondo de página,
+   sus líneas y su texto (--texto, --texto-2) con matiz del mismo color. Texto blanco sobre --tema cumple AA (>= 4.5:1). */
+[data-tema="menta"] { --tema: #23806f; --tema-fuerte: #1a6355; --tema-suave: #def3ee; --tema-tinta: #145246; --tema-rgb: 35, 128, 111; --fondo-2: #f0f8f6; --linea: #cfe5df; --linea-suave: #e2f0ec; --neutro-suave: #e2f0ec; --texto: #17302b; --texto-2: #4d6761; }
+[data-tema="rosado"] { --tema: #b23c6b; --tema-fuerte: #8f2d55; --tema-suave: #fbe6ee; --tema-tinta: #7a2347; --tema-rgb: 178, 60, 107; --fondo-2: #fdf3f6; --linea: #ecd3dc; --linea-suave: #f5e4ea; --neutro-suave: #f5e4ea; --texto: #35202a; --texto-2: #6e4f5c; }
+[data-tema="malva"] { --tema: #9b4a82; --tema-fuerte: #7a3a67; --tema-suave: #f5e6f1; --tema-tinta: #693059; --tema-rgb: 155, 74, 130; --fondo-2: #fbf3f9; --linea: #e8d3e1; --linea-suave: #f2e3ed; --neutro-suave: #f2e3ed; --texto: #33202e; --texto-2: #6c5066; }
+[data-tema="durazno"] { --tema: #b45a3c; --tema-fuerte: #8f452d; --tema-suave: #fbe9e1; --tema-tinta: #7b3a24; --tema-rgb: 180, 90, 60; --fondo-2: #fdf5f1; --linea: #ebd6cc; --linea-suave: #f5e6df; --neutro-suave: #f5e6df; --texto: #35241d; --texto-2: #6e564c; }
+[data-tema="negro"] { --tema: #1f2326; --tema-fuerte: #0f1112; --tema-suave: #e8eaeb; --tema-tinta: #1f2326; --tema-rgb: 31, 35, 38; --fondo-2: #f2f2f1; --linea: #d4d6d6; --linea-suave: #e6e7e7; --neutro-suave: #e6e7e7; --texto: #1a1c1d; --texto-2: #55595c; }
+[data-tema="grafito"] { --tema: #3b434b; --tema-fuerte: #2b3137; --tema-suave: #e6e9ec; --tema-tinta: #2b3137; --tema-rgb: 59, 67, 75; --fondo-2: #f2f4f5; --linea: #d3d8dc; --linea-suave: #e5e8eb; --neutro-suave: #e5e8eb; --texto: #1b2025; --texto-2: #545c64; }
+[data-tema="medianoche"] { --tema: #1d2d4d; --tema-fuerte: #131f37; --tema-suave: #e3e8f2; --tema-tinta: #17243f; --tema-rgb: 29, 45, 77; --fondo-2: #f1f4f9; --linea: #d0d8e6; --linea-suave: #e3e8f1; --neutro-suave: #e3e8f1; --texto: #171e2c; --texto-2: #4f5b72; }
+[data-tema="burdeos"] { --tema: #6b1f2e; --tema-fuerte: #501623; --tema-suave: #f3e4e7; --tema-tinta: #59192a; --tema-rgb: 107, 31, 46; --fondo-2: #f8f2f3; --linea: #e1cfd3; --linea-suave: #efe2e5; --neutro-suave: #efe2e5; --texto: #241519; --texto-2: #65484f; }
+[data-tema="whisky"] { --tema: #7a4a21; --tema-fuerte: #5c3716; --tema-suave: #f3e9de; --tema-tinta: #62391a; --tema-rgb: 122, 74, 33; --fondo-2: #f8f4ee; --linea: #e0d5c6; --linea-suave: #eee5d8; --neutro-suave: #eee5d8; --texto: #261c12; --texto-2: #66584a; }
 
 /* App Admin (../admin): siempre azul con acentos celestes, no usa el tema del usuario */
 [data-tema="admin"] {
