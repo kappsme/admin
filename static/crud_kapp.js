@@ -559,6 +559,7 @@ document.getElementById('modal-crud-conf-confirmacion').onclick = function () {
                     paso('correo', 'listo');
                     resultado.className = 'nk-resultado nk-ok';
                     resultado.textContent = 'Listo. Enviamos el acceso a ' + acceso.email + '.';
+                    if (acceso.google_login === 0) resultado.textContent += ' Ese correo ya entra con Google en otro usuario de KAPPS, así que este administrador ingresará con su usuario y contraseña.';
                     terminar();
                 } else {
                     paso('correo', 'error');

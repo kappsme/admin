@@ -59,6 +59,60 @@ def validar_alta(d):
         return None, str(e)
 
 
+# Etapas del Taller (tx_stages) con las que arranca toda KAPP: sin ellas el tablero de boletas del Taller queda vacío.
+ETAPAS_TALLER = ("NUEVA", "DIAGNOSTICO", "COTIZACION", "CONFIRMACION CLIENTE", "REPARACION", "LISTO PARA RETIRO",
+                 "FACTURAR", "RETIRADO SIN FACTURAR", "RECHAZOS", "BODEGAJE")
+
+
+def crear_kapp(cursor, d, cadena_password, google_login=1):
+    """Crea la KAPP lista para que su administrador ingrese a TX, todo con el mismo cursor:
+      - la KAPP activa (kapps) y el módulo 0 (Configuración);
+      - las etapas del Taller (tx_stages);
+      - el usuario administrador (nivel 1, activo, sin bloqueo, contraseña temporal con password_reset=1);
+      - los parámetros por KAPP no se escriben: 'Login con Google' y 'Login con Apple' valen 1 por defecto (default_value).
+    Al final comprueba con la misma consulta que usa el login de TX que ese usuario y esa contraseña entran.
+    Devuelve los datos de acceso. Lanza RuntimeError si algo no quedó bien (quien llama debe llamar a deshacer_kapp:
+    kapps es MyISAM en algunos ambientes y no se revierte con rollback)."""
+    if not cadena_password:
+        raise RuntimeError("Falta MYSQL_PASSWORD_ENCRYPT_CHAIN: sin ella la contraseña del administrador no se podría descifrar en TX")
+    cursor.execute(
+        """insert into kapps_db.kapps (name, owner, created_date, state, clave, licencias, fecha_cobro, mensualidad, correo_factura, dias_vencimiento)
+           values (%s,%s,sysdate(),'ACTIVE',%s,%s,%s,%s,%s,%s)""",
+        (d["nombre"], d["propietario"], d["clave"], d["licencias"], d["fechaCobro"], d["mensualidad"], d["email"], d["diasVencimiento"]))
+    kapp_id = cursor.lastrowid
+    if not kapp_id:
+        raise RuntimeError("No se obtuvo el id de la KAPP creada")
+    cursor.execute("insert into kapps_db.kapps_modules (kapp_id, module_id) values (%s,%s)", (kapp_id, 0))
+    for i, etapa in enumerate(ETAPAS_TALLER):
+        cursor.execute("insert into tx_stages (id_kapp, id_index, stage_name, stage_state) values (%s,%s,%s,1)", (kapp_id, i, etapa))
+    username = generar_username(cursor, d["usuario_nombre"], d["usuario_apellido"])
+    password = generar_password()
+    # mismo cifrado que usa TX para los usuarios de cada KAPP; password_reset=1 obliga a cambiarla al ingresar
+    cursor.execute(
+        """insert into kapps_db.accounts (username, email, name, lastname, kapp_id, nivel, estado, bloqueo, vigencia, password_reset, google_login, password2)
+           values (%s,%s,%s,%s,%s,1,1,0,1200,1,%s,aes_encrypt(%s,UNHEX(SHA2(%s,512))))""",
+        (username, d["usuario_email"], d["usuario_nombre"].lower(), d["usuario_apellido"].lower(), kapp_id,
+         1 if google_login else 0, password, cadena_password))
+    # misma consulta que el login de TX (klogin.klogin): si no devuelve al administrador, la KAPP no quedó lista
+    cursor.execute(
+        """SELECT a.id FROM kapps_db.accounts a inner join kapps_db.kapps k on a.kapp_id=k.id and k.clave=%s and k.state='ACTIVE'
+            WHERE username=%s and estado=1 and bloqueo=0 AND aes_decrypt(password2,UNHEX(SHA2(%s,512)))=%s""",
+        (d["clave"], username, cadena_password, password))
+    if cursor.fetchone() is None:
+        raise RuntimeError("El administrador creado no puede ingresar a TX (revise MYSQL_PASSWORD_ENCRYPT_CHAIN)")
+    return {"kapp_id": kapp_id, "clave": d["clave"], "username": username, "password": password,
+            "email": d["usuario_email"], "google_login": 1 if google_login else 0}
+
+
+def deshacer_kapp(cursor, kapp_id):
+    """Quita lo que crear_kapp alcanzó a crear (se usa solo si falló a medias)."""
+    if not kapp_id:
+        return
+    for sql in ("delete from kapps_db.accounts where kapp_id=%s", "delete from kapps_db.kapps_modules where kapp_id=%s",
+                "delete from tx_stages where id_kapp=%s", "delete from kapps_db.kapps where id=%s"):
+        cursor.execute(sql, [kapp_id])
+
+
 def generar_password():
     """10 caracteres: 2 mayúsculas, 4 minúsculas, 3 números y 1 símbolo, mezclados (sin letras ambiguas)."""
     g = secrets.SystemRandom()

@@ -455,28 +455,23 @@ def crud_kapp():
                 result, reason, data = 'error', 'Código de Clave ya existe', None
             else:
                 try:
-                    cursor.execute(
-                        """insert into kapps_db.kapps (name, owner, created_date, state, clave, licencias, fecha_cobro, mensualidad, correo_factura, dias_vencimiento)
-                           values (%s,%s,sysdate(),'ACTIVE',%s,%s,%s,%s,%s,%s)""",
-                        (datos_alta["nombre"], datos_alta["propietario"], datos_alta["clave"], datos_alta["licencias"],
-                         datos_alta["fechaCobro"], datos_alta["mensualidad"], datos_alta["email"], datos_alta["diasVencimiento"]))
-                    new_id = cursor.lastrowid
-                    cursor.execute("insert into kapps_db.kapps_modules (kapp_id, module_id) values (%s,%s)", (new_id, 0))
-                    username = nuevo_admin.generar_username(cursor, datos_alta["usuario_nombre"], datos_alta["usuario_apellido"])
-                    password = nuevo_admin.generar_password()
-                    # misma cifrado que usa TX para los usuarios de cada KAPP; password_reset=1 obliga a cambiarla al ingresar
-                    cursor.execute(
-                        """insert into kapps_db.accounts (username, email, name, lastname, kapp_id, nivel, estado, bloqueo, vigencia, password_reset, password2)
-                           values (%s,%s,%s,%s,%s,1,1,0,1200,1,aes_encrypt(%s,UNHEX(SHA2(%s,512))))""",
-                        (username, datos_alta["usuario_email"], datos_alta["usuario_nombre"].lower(), datos_alta["usuario_apellido"].lower(),
-                         new_id, password, os.getenv('MYSQL_PASSWORD_ENCRYPT_CHAIN')))
+                    # el correo del administrador entra con Google solo si ningún otro usuario ya lo tiene así (ver _correo_google_en_uso)
+                    google_ok = _correo_google_en_uso(cursor, datos_alta["usuario_email"]) is None
+                    data = nuevo_admin.crear_kapp(cursor, datos_alta, os.getenv('MYSQL_PASSWORD_ENCRYPT_CHAIN'), google_ok)
+                    mysqlConn.commit()
                     result, reason = 'success', None
-                    data = {'kapp_id': new_id, 'clave': datos_alta["clave"], 'username': username, 'password': password,
-                            'email': datos_alta["usuario_email"]}
-                except mysql.connector.Error:
-                    mysqlConn.rollback()  # no queda a medias: ni KAPP ni usuario
+                except Exception as e:
+                    mysqlConn.rollback()
+                    try:  # kapps puede ser MyISAM (no se revierte): se borra a mano lo que haya quedado
+                        cursor.execute("select id from kapps_db.kapps where clave=%s", [datos_alta["clave"]])
+                        for fila in cursor.fetchall():
+                            nuevo_admin.deshacer_kapp(cursor, fila["id"])
+                        mysqlConn.commit()
+                    except mysql.connector.Error:
+                        kapps_admin.logger.exception("No se pudo deshacer la KAPP incompleta")
                     kapps_admin.logger.exception("Error creando KAPP")
-                    result, reason, data = 'error', 'No se pudo crear la KAPP. Intente de nuevo.', None
+                    result, data = 'error', None
+                    reason = str(e) if isinstance(e, RuntimeError) else 'No se pudo crear la KAPP. Intente de nuevo.'
     elif accion == "10":  # ENVIAR CORREO CON ACCESO AL ADMINISTRADOR DE LA KAPP NUEVA
         # El destinatario sale de la base (no del navegador) y solo se envía si usuario y contraseña temporal coinciden.
         cursor.execute(
@@ -557,6 +552,8 @@ def crud_kapp():
                     where id=%s and kapp_id=%s and (lower(email)<>lower(%s) or %s=0)""",
                 (u.get("usuarioId"), u.get("kapp_id"), textos["email"], google_login),
             )
+            cursor.execute("update kapps_db.accounts set apple_sub=NULL where id=%s and kapp_id=%s and lower(email)<>lower(%s)",
+                           (u.get("usuarioId"), u.get("kapp_id"), textos["email"]))
             cursor.execute(
                 """update kapps_db.accounts set name=%s, lastname=%s, email=%s, phone1=%s, phone2=%s
                         , nivel=%s, estado=%s, bloqueo=%s, vigencia=%s, google_login=%s
