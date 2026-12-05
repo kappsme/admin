@@ -1,0 +1,42 @@
+"""Cliente ONVO mínimo para admin (solo producto y precio). Duplica a propósito tx/saas/onvo.py: son apps separadas.
+
+Ver el bloque de documentación confirmada en tx/saas/onvo.py. La llave se lee de ONVO_SECRET_KEY al llamar.
+"""
+import os
+
+import requests
+
+URL_BASE = "https://api.onvopay.com/v1"
+
+
+class OnvoError(Exception):
+    def __init__(self, status, cuerpo):
+        super().__init__("ONVO respondió %s" % status)  # nunca incluye la llave
+        self.status = status
+        self.cuerpo = cuerpo
+
+
+def _api(metodo, ruta, datos=None, idempotencia=None):
+    cabeceras = {"Authorization": "Bearer %s" % os.getenv("ONVO_SECRET_KEY", ""), "Content-Type": "application/json"}
+    if idempotencia:
+        cabeceras["Idempotency-Key"] = idempotencia
+    r = requests.request(metodo, URL_BASE + ruta, json=datos, headers=cabeceras, timeout=15)
+    try:
+        cuerpo = r.json()
+    except ValueError:
+        cuerpo = r.text
+    if not 200 <= r.status_code < 300:
+        raise OnvoError(r.status_code, cuerpo)
+    return cuerpo
+
+
+def crear_producto(nombre):
+    return _api("POST", "/products", {"name": nombre})["id"]
+
+
+def crear_precio(product_id, monto_centimos, moneda):
+    """Precio recurrente mensual. unitAmount va en la unidad menor de la moneda (céntimos)."""
+    return _api("POST", "/prices", {
+        "productId": product_id, "currency": moneda, "type": "recurring",
+        "unitAmount": int(monto_centimos), "recurring": {"interval": "month", "intervalCount": 1},
+    })["id"]
