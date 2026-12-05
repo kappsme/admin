@@ -75,6 +75,21 @@ class TestPagosDirectos(unittest.TestCase):
         self.assertEqual([c[0] for c in flask.g.saas_correos], ["cliente@test.zz"])  # un solo correo de confirmación, a la KAPP
         self.cur.execute("delete from kapps_db.saas_cobros where kapp_id=%s", [self.kapp])
 
+    def test_aprobar_con_tarjeta_viva_deja_alerta_y_rechazo_confirmados(self):
+        pid = self.pago(2)
+        self.cur.execute("update kapps_db.saas_suscripciones set estado='activa', onvo_subscription_id='sub_zzviva' where id=%s", [self.sus])
+        antes = self.fin()
+        with self.assertRaises(main.SaasError) as e:
+            main._saas_aprobar_pago(self.cur, {"pago_id": pid, "_actor": "tester"})
+        self.assertIn("tarjeta", str(e.exception))
+        self.assertTrue(e.exception.confirmar)  # crud_saas hace commit en vez de rollback para conservar el rechazo y la alerta
+        p = self.estado(pid)
+        self.assertEqual(p["estado"], "rechazado")
+        self.cur.execute("select count(*) n from kapps_db.saas_cobros where kapp_id=%s and alerta=1", [self.kapp])
+        self.assertEqual(self.cur.fetchone()["n"], 1)
+        self.assertEqual(self.fin()["periodo_fin"], antes["periodo_fin"])
+        self.cur.execute("delete from kapps_db.saas_cobros where kapp_id=%s", [self.kapp])
+
     def test_rechazar_no_extiende(self):
         pid = self.pago(1)
         antes = self.fin()

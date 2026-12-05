@@ -1044,7 +1044,9 @@ SAAS_ESTADOS = ("activa", "pendiente_pago", "morosa", "cancelada_fin_periodo", "
 
 
 class SaasError(Exception):
-    """Dato inválido en una acción de Planes SaaS: el mensaje se devuelve tal cual al navegador."""
+    """Dato inválido en una acción de Planes SaaS: el mensaje se devuelve tal cual al navegador.
+    confirmar=True: lo hecho antes del error se conserva (commit en vez de rollback), p. ej. el rechazo y la alerta de reembolso."""
+    confirmar = False
 
 
 def _saas_entero(valor, nombre, maximo=1000000):
@@ -1284,7 +1286,9 @@ def _saas_pago_directo(cur, d):
 def _saas_aprobar_pago(cur, d):  # 10
     pago = _saas_pago_directo(cur, d)
     if not saas_planes.confirmar_pago_prepago(cur, pago["id"], str(d.get("_actor") or "admin")):  # idempotente; con tarjeta viva no extiende
-        raise SaasError("No se aprobó: la KAPP tiene una suscripción con tarjeta viva. El pago quedó rechazado y registrado para reembolso manual")
+        error = SaasError("No se aprobó: la KAPP tiene una suscripción con tarjeta viva. El pago quedó rechazado y registrado para reembolso manual")
+        error.confirmar = True  # crud_saas confirma el rechazo y la alerta de saas_cobros
+        raise error
     cur.execute("select periodo_fin from kapps_db.saas_suscripciones where id=%s", [pago["suscripcion_id"]])
     fin = cur.fetchone()["periodo_fin"]
     _saas_correo_kapp(cur, pago["kapp_id"], "Su pago por SINPE fue aprobado",
@@ -1407,7 +1411,7 @@ def crud_saas():
             correo.enviar([destino], asunto, cuerpo)
         return {"result": "success", "reason": aviso or ""}
     except SaasError as e:
-        mysqlConn.rollback()
+        mysqlConn.commit() if e.confirmar else mysqlConn.rollback()
         return {"result": "error", "reason": str(e)}
     except Exception:
         mysqlConn.rollback()
