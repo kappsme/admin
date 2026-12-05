@@ -1,0 +1,145 @@
+"""Motor de planes SaaS: límites efectivos por KAPP y sincronización con los parámetros existentes.
+
+Este archivo no importa nada del proyecto (se copia byte a byte a admin/saas_planes.py).
+Todas las funciones reciben un cursor dictionary=True. Una KAPP sin fila en saas_suscripciones es Legado:
+límites None y todo permitido, es decir, el comportamiento de siempre."""
+import json
+
+SIN_LIMITE = 999  # valor que se escribe en los parámetros existentes cuando el límite del plan es ilimitado
+
+
+def _modulo_barberia(cur):
+    cur.execute("select id from kapps_db.kapps_modules_cat where code='brb'")
+    fila = cur.fetchone()
+    return fila["id"] if fila else None
+
+
+def _cat_param(cur, categoria):
+    """Id de la fila de tx_params_cat de BARBERIA para la categoría, o None si aún no existe."""
+    modulo = _modulo_barberia(cur)
+    if modulo is None:
+        return None
+    cur.execute("select id from kapps_db.tx_params_cat where module_id=%s and category=%s order by id limit 1", [modulo, categoria])
+    fila = cur.fetchone()
+    return fila["id"] if fila else None
+
+
+def _leer_param(cur, kapp_id, categoria):
+    cat = _cat_param(cur, categoria)
+    if cat is None:
+        return None
+    cur.execute("select valor from kapps_db.tx_params where kapp_id=%s and tx_params_cat_id=%s order by id desc limit 1", [kapp_id, str(cat)])
+    fila = cur.fetchone()
+    return fila["valor"] if fila else None
+
+
+def _escribir_param(cur, kapp_id, categoria, valor):
+    """Upsert por kapp_id + tx_params_cat_id (la tabla no tiene llave única: actualiza y, si no hay fila, inserta).
+    valor None borra la fila. Si la categoría no existe en el catálogo no hace nada."""
+    cat = _cat_param(cur, categoria)
+    if cat is None:
+        return
+    if valor is None:
+        cur.execute("delete from kapps_db.tx_params where kapp_id=%s and tx_params_cat_id=%s", [kapp_id, str(cat)])
+        return
+    cur.execute("update kapps_db.tx_params set valor=%s where kapp_id=%s and tx_params_cat_id=%s", [str(valor), kapp_id, str(cat)])
+    if cur.rowcount == 0:
+        cur.execute("select 1 from kapps_db.tx_params where kapp_id=%s and tx_params_cat_id=%s", [kapp_id, str(cat)])
+        if not cur.fetchone():  # rowcount 0 también ocurre cuando el valor ya era el mismo
+            cur.execute("insert into kapps_db.tx_params (kapp_id, tx_params_cat_id, valor) values (%s,%s,%s)", [kapp_id, str(cat), str(valor)])
+
+
+def plan_de(cur, kapp_id):
+    """Suscripción de la KAPP con los datos de su plan, o None si es Legado."""
+    cur.execute("""select s.id suscripcion_id, s.plan_id, p.codigo, p.nombre, s.estado, s.periodo_fin, s.gracia_hasta
+                     from kapps_db.saas_suscripciones s join kapps_db.saas_planes p on p.id = s.plan_id
+                    where s.kapp_id=%s""", [kapp_id])
+    return cur.fetchone()
+
+
+def limites(cur, kapp_id):
+    """Límites del plan efectivo (Free si está degradada) más los add-ons; None = Legado. Valor None = ilimitado."""
+    sus = plan_de(cur, kapp_id)
+    if not sus:
+        return None
+    if sus["estado"] == "degradada":
+        cur.execute("select id from kapps_db.saas_planes where codigo='free'")
+        plan_id = cur.fetchone()["id"]
+    else:
+        plan_id = sus["plan_id"]
+    cur.execute("select clave, valor from kapps_db.saas_plan_limites where plan_id=%s", [plan_id])
+    resultado = {f["clave"]: f["valor"] for f in cur.fetchall()}
+    cur.execute("""select a.clave, sum(a.incremento * sa.cantidad) extra
+                     from kapps_db.saas_suscripcion_addons sa join kapps_db.saas_addons a on a.id = sa.addon_id
+                    where sa.suscripcion_id=%s group by a.clave""", [sus["suscripcion_id"]])
+    for f in cur.fetchall():
+        if f["clave"] in resultado and resultado[f["clave"]] is None:
+            continue  # ilimitado sigue ilimitado
+        resultado[f["clave"]] = int(resultado.get(f["clave"]) or 0) + int(f["extra"])
+    return resultado
+
+
+def plan_limite(cur, kapp_id, clave):
+    """Límite de la clave; None = ilimitado o Legado."""
+    lim = limites(cur, kapp_id)
+    return None if lim is None else lim.get(clave)
+
+
+def plan_permite(cur, kapp_id, clave):
+    """Si el plan incluye la función. Legado y sin límite -> True; 0 -> False."""
+    valor = plan_limite(cur, kapp_id, clave)
+    return True if valor is None else valor > 0
+
+
+def sincronizar_kapp(cur, kapp_id):
+    """Refleja los límites efectivos en kapps.licencias y en los parámetros LICENCIAS y CAJA de BARBERIA."""
+    lim = limites(cur, kapp_id)
+    if lim is None:
+        return
+    usuarios, sucursales = lim.get("usuarios"), lim.get("sucursales")
+    cur.execute("update kapps_db.kapps set licencias=%s where id=%s", [SIN_LIMITE if usuarios is None else usuarios, kapp_id])
+    _escribir_param(cur, kapp_id, "LICENCIAS", SIN_LIMITE if sucursales is None else sucursales)
+    caja = lim.get("caja")
+    _escribir_param(cur, kapp_id, "CAJA", "1" if (caja is None or caja > 0) else "0")
+
+
+def aplicar_plan(cur, kapp_id, codigo, estado="activa"):
+    """Crea o actualiza la suscripción de la KAPP y sincroniza. Devuelve el id de la suscripción."""
+    cur.execute("select id from kapps_db.saas_planes where codigo=%s", [codigo])
+    plan = cur.fetchone()
+    if not plan:
+        raise ValueError(f"Plan inexistente: {codigo}")
+    cur.execute("select id from kapps_db.saas_suscripciones where kapp_id=%s", [kapp_id])
+    existente = cur.fetchone()
+    if existente:
+        sid = existente["id"]
+        cur.execute("update kapps_db.saas_suscripciones set plan_id=%s, estado=%s where id=%s", [plan["id"], estado, sid])
+    else:
+        cur.execute("select licencias from kapps_db.kapps where id=%s", [kapp_id])
+        kapp = cur.fetchone()
+        previos = json.dumps({"licencias": kapp["licencias"] if kapp else None,
+                              "LICENCIAS": _leer_param(cur, kapp_id, "LICENCIAS"), "CAJA": _leer_param(cur, kapp_id, "CAJA")})
+        cur.execute("insert into kapps_db.saas_suscripciones (kapp_id, plan_id, estado, valores_previos) values (%s,%s,%s,%s)",
+                    [kapp_id, plan["id"], estado, previos])
+        sid = cur.lastrowid
+    sincronizar_kapp(cur, kapp_id)
+    return sid
+
+
+def pasar_a_legado(cur, kapp_id):
+    """Restaura los valores previos al plan y borra la suscripción (y sus add-ons)."""
+    cur.execute("select id, valores_previos from kapps_db.saas_suscripciones where kapp_id=%s", [kapp_id])
+    sus = cur.fetchone()
+    if not sus:
+        return
+    previos = json.loads(sus["valores_previos"]) if sus["valores_previos"] else {}
+    if previos:
+        cur.execute("update kapps_db.kapps set licencias=%s where id=%s", [previos.get("licencias"), kapp_id])
+        _escribir_param(cur, kapp_id, "LICENCIAS", previos.get("LICENCIAS"))
+        _escribir_param(cur, kapp_id, "CAJA", previos.get("CAJA"))
+    cur.execute("delete from kapps_db.saas_suscripcion_addons where suscripcion_id=%s", [sus["id"]])
+    cur.execute("delete from kapps_db.saas_suscripciones where id=%s", [sus["id"]])
+
+
+def mensaje_limite(plan_nombre, n, cosa):
+    return f"Su plan {plan_nombre} permite {n} {cosa}. Mejore su plan en «Mi plan» para tener más."
