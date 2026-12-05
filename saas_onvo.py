@@ -20,7 +20,10 @@ def _api(metodo, ruta, datos=None, idempotencia=None):
     cabeceras = {"Authorization": "Bearer %s" % os.getenv("ONVO_SECRET_KEY", ""), "Content-Type": "application/json"}
     if idempotencia:
         cabeceras["Idempotency-Key"] = idempotencia
-    r = requests.request(metodo, URL_BASE + ruta, json=datos, headers=cabeceras, timeout=15)
+    try:
+        r = requests.request(metodo, URL_BASE + ruta, json=datos, headers=cabeceras, timeout=15)
+    except requests.RequestException as e:  # solo el nombre de la clase: el mensaje podría traer datos de la petición
+        raise OnvoError(0, {"error": type(e).__name__}) from None
     try:
         cuerpo = r.json()
     except ValueError:
