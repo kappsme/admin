@@ -200,6 +200,36 @@ def pasar_a_legado(cur, kapp_id):
     cur.execute("delete from kapps_db.saas_suscripciones where id=%s", [sus["id"]])
 
 
+def confirmar_pago_prepago(cur, pago_id, actor):
+    """Confirma un pago prepago pendiente (lo usan el webhook/verificación de ONVO y la aprobación manual de admin). Idempotente: solo actúa
+    si el pago está `pendiente` (devuelve False si no). Con la suscripción y el pago bloqueados: aplica el plan del pago como `activa`,
+    extiende periodo_fin `meses` desde max(ahora, periodo_fin) (hora de la BD, igual que el resto de periodo_fin), quita la gracia, registra
+    el cobro en saas_cobros (onvo_id = id del intent o `sinpe-<pago_id>`; tipo inicial en el primero, renovacion después) y marca `pagado`."""
+    cur.execute("select * from kapps_db.saas_pagos_prepago where id=%s for update", [pago_id])
+    pago = cur.fetchone()
+    if not pago or pago["estado"] != "pendiente":
+        return False
+    cur.execute("select id from kapps_db.saas_suscripciones where id=%s for update", [pago["suscripcion_id"]])
+    sus = cur.fetchone()
+    cur.execute("select codigo from kapps_db.saas_planes where id=%s", [pago["plan_id"]])
+    plan = cur.fetchone()
+    if not sus or not plan:
+        raise ValueError("Pago prepago sin suscripción o plan")
+    cur.execute("select count(*) n from kapps_db.saas_pagos_prepago where suscripcion_id=%s and estado='pagado'", [sus["id"]])
+    tipo = "renovacion" if cur.fetchone()["n"] else "inicial"
+    aplicar_plan(cur, pago["kapp_id"], plan["codigo"], "activa")
+    cur.execute("""update kapps_db.saas_suscripciones set gracia_hasta=null,
+                          periodo_fin=date_add(greatest(now(), coalesce(periodo_fin, now())), interval %s month) where id=%s""",
+                [int(pago["meses"]), sus["id"]])
+    cobro = pago["onvo_payment_intent_id"] or "sinpe-%d" % pago_id
+    cur.execute("""insert into kapps_db.saas_cobros (kapp_id, suscripcion_id, onvo_id, monto, moneda, fecha, tipo, alerta)
+                   values (%s,%s,%s,%s,%s,now(),%s,0)
+                   on duplicate key update kapp_id=values(kapp_id), suscripcion_id=values(suscripcion_id)""",
+                [pago["kapp_id"], sus["id"], cobro[:80], pago["monto"], pago["moneda"], tipo])
+    cur.execute("update kapps_db.saas_pagos_prepago set estado='pagado', resuelto=now(), resuelto_por=%s where id=%s", [str(actor)[:80], pago_id])
+    return True
+
+
 def citas_del_dia(cur, kapp_id, fecha_local, tz, excluir_cita=0, bloquear=False):
     """Citas de la KAPP cuyo inicio (guardado en UTC) cae en fecha_local según la zona tz (texto IANA), sin contar las canceladas
     (solo cancelar libera cupo; ausente y completada siguen contando). excluir_cita: id de una cita a ignorar (al reprogramarla).
