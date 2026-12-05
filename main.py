@@ -1137,7 +1137,13 @@ def _saas_guardar_plan(cur, d):  # 1
             except saas_onvo.OnvoError as e:
                 raise SaasError("ONVO no aceptó crear el precio (código %s). No se guardó nada." % e.status)
         else:
-            aviso = "Se guardó el precio, pero ONVO no está configurado (falta ONVO_SECRET_KEY): el plan sigue sin precio en ONVO."
+            # sin ONVO no se puede crear el precio nuevo: se suelta el viejo (TX no vendería el plan a un precio y ONVO cobraría otro)
+            # y el plan queda oculto hasta que se guarde de nuevo con ONVO configurado
+            if price_id:
+                price_id = None
+                visible = 0
+            aviso = ("Se guardó el precio, pero ONVO no está configurado (falta ONVO_SECRET_KEY): el plan quedó sin precio en ONVO"
+                     " y oculto. Configure ONVO y guarde de nuevo para publicarlo.")
     if visible and precio > 0 and not price_id:
         raise SaasError("No se puede mostrar un plan de pago sin precio en ONVO. Configure ONVO_SECRET_KEY y guarde de nuevo.")
     cur.execute("update kapps_db.saas_planes set nombre=%s, descripcion=%s, precio_mensual=%s, onvo_price_id=%s, visible=%s, activo=%s, orden=%s where id=%s",

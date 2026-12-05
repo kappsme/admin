@@ -84,13 +84,14 @@ class TestPrecios(unittest.TestCase):
         main._saas_guardar_plan(self.cur, self.datos(precio_mensual="0"))
         self.assertEqual(self.llamadas, [])
 
-    def test_sin_onvo_guarda_precio_deja_price_id_y_avisa(self):
+    def test_sin_onvo_cambio_de_precio_suelta_price_id_oculta_y_avisa(self):
         os.environ.pop("ONVO_SECRET_KEY")
-        self.cur.execute("update kapps_db.saas_planes set onvo_price_id='price_viejo' where id=%s", [self.pro["id"]])
-        aviso = main._saas_guardar_plan(self.cur, self.datos(precio_mensual="17000"))
+        self.cur.execute("update kapps_db.saas_planes set onvo_price_id='price_viejo', visible=1 where id=%s", [self.pro["id"]])
+        aviso = main._saas_guardar_plan(self.cur, self.datos(precio_mensual="17000", visible=1))
         self.assertIn("ONVO no está configurado", aviso)
+        self.assertIn("oculto", aviso)
         p = self.plan()
-        self.assertEqual((float(p["precio_mensual"]), p["onvo_price_id"]), (17000.0, "price_viejo"))
+        self.assertEqual((float(p["precio_mensual"]), p["onvo_price_id"], p["visible"]), (17000.0, None, 0))
         self.assertEqual(self.llamadas, [])
 
     def test_no_visible_con_precio_y_sin_price_id(self):
