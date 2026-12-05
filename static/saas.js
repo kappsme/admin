@@ -1,4 +1,4 @@
-// Pantalla «Planes SaaS»: cada formulario o botón envía su acción a /crud_saas (saas_accion 1 a 9).
+// Pantalla «Planes SaaS»: cada formulario o botón envía su acción a /crud_saas (saas_accion 1 a 11).
 (function () {
   var root = document.getElementById('saas-root');
   if (!root) return;
@@ -121,5 +121,27 @@
   if (gracia) gracia.addEventListener('submit', function (e) {
     e.preventDefault();
     enviar({ saas_accion: '9', dias_gracia_pago: document.getElementById('dias-gracia').value }, 'Parámetro guardado');
+  });
+
+  // 9 (parámetros de SINPE directo): se guarda junto con los días de gracia vigentes
+  var sinpe = document.getElementById('saas-form-sinpe');
+  if (sinpe) sinpe.addEventListener('submit', function (e) {
+    e.preventDefault();
+    enviar({ saas_accion: '9', dias_gracia_pago: document.getElementById('dias-gracia').value,
+             sinpe_numero: document.getElementById('sinpe-numero').value, sinpe_titular: document.getElementById('sinpe-titular').value }, 'Parámetros guardados');
+  });
+
+  // 10 y 11: aprobar o rechazar un pago por SINPE directo
+  root.querySelectorAll('.saas-pago').forEach(function (fila) {
+    var pago = fila.dataset.pagoId;
+    fila.querySelector('.saas-aprobar').addEventListener('click', function () {
+      if (!window.confirm('¿Aprobar el pago #' + pago + '? Se extiende el plan y se avisa al cliente por correo.')) return;
+      enviar({ saas_accion: '10', pago_id: pago }, 'Pago aprobado').then(function (ok) { if (ok) recargar(); });
+    });
+    fila.querySelector('.saas-rechazar').addEventListener('click', function () {
+      var motivo = window.prompt('Motivo del rechazo (se envía al cliente por correo):', '');
+      if (motivo === null) return;
+      enviar({ saas_accion: '11', pago_id: pago, motivo: motivo }, 'Pago rechazado').then(function (ok) { if (ok) recargar(); });
+    });
   });
 })();

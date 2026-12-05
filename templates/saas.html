@@ -14,7 +14,7 @@
 	</div>
 
 	<ul class="nav nav-tabs mb-3" id="saas-tabs" role="tablist">
-		{% for id, titulo in [('planes','Planes'),('addons','Add-ons'),('suscripciones','Suscripciones'),('cobros','Cobros'),('parametros','Parámetros')] %}
+		{% for id, titulo in [('planes','Planes'),('addons','Add-ons'),('suscripciones','Suscripciones'),('cobros','Cobros'),('pagos','Pagos por aprobar'),('parametros','Parámetros')] %}
 		<li class="nav-item" role="presentation">
 			<button class="nav-link {{ 'active' if loop.first }}" id="tab-{{ id }}" data-bs-toggle="tab" data-bs-target="#panel-{{ id }}" type="button"
 				role="tab" aria-controls="panel-{{ id }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ titulo }}</button>
@@ -197,6 +197,35 @@
 			</div>
 		</div>
 
+		<!-- PAGOS POR APROBAR (SINPE directo) -->
+		<div class="tab-pane fade" id="panel-pagos" role="tabpanel" aria-labelledby="tab-pagos">
+			<div class="table-responsive">
+				<table class="tx-tabla" id="pagos-tabla">
+					<thead><tr><th>Pago</th><th>KAPP</th><th>Meses</th><th class="num">Monto</th><th>Referencia</th><th>Comprobante</th><th>Enviado</th><th>Acciones</th></tr></thead>
+					<tbody>
+						{% for p in pagos_pendientes %}
+						<tr class="saas-pago" data-pago-id="{{ p.id }}">
+							<td>#{{ p.id }}</td>
+							<td><b>{{ p.negocio }}</b> <small>{{ '[' ~ p.clave ~ ']' if p.clave }}</small></td>
+							<td>{{ p.meses }}</td>
+							<td class="num">{{ '{:,.2f}'.format(p.monto) }} {{ p.moneda }}</td>
+							<td><code>{{ p.referencia or '—' }}</code></td>
+							<td>{% if p.mime %}<a href="{{ url_for('saas_comprobante', pago_id=p.id) }}" target="_blank" rel="noopener">
+								{% if p.mime != 'application/pdf' %}<img src="{{ url_for('saas_comprobante', pago_id=p.id) }}" alt="Comprobante del pago {{ p.id }}" style="max-height:80px;max-width:120px">{% else %}Ver PDF{% endif %}</a>{% else %}—{% endif %}</td>
+							<td>{{ p.creado }}</td>
+							<td class="acciones">
+								<button type="button" class="btn btn-primary btn-sm saas-aprobar">Aprobar</button>
+								<button type="button" class="btn btn-secondary btn-sm saas-rechazar">Rechazar</button>
+							</td>
+						</tr>
+						{% else %}
+						<tr><td colspan="8" class="saas-ayuda">No hay pagos por aprobar.</td></tr>
+						{% endfor %}
+					</tbody>
+				</table>
+			</div>
+		</div>
+
 		<!-- PARÁMETROS -->
 		<div class="tab-pane fade" id="panel-parametros" role="tabpanel" aria-labelledby="tab-parametros">
 			<section class="tx-panel">
@@ -204,6 +233,16 @@
 				<form id="saas-form-gracia" class="row g-3 align-items-end" autocomplete="off">
 					<div class="col-md-4"><label class="form-label" for="dias-gracia">Días de gracia tras un pago fallido</label>
 						<input id="dias-gracia" type="number" min="0" max="365" class="form-control" value="{{ dias_gracia }}" required></div>
+					<div class="col-md-2"><button type="submit" class="btn btn-primary">Guardar</button></div>
+				</form>
+				<hr>
+				<h2>SINPE directo</h2>
+				<p class="saas-ayuda">Con número y titular, «Mi plan» ofrece pagar por SINPE Móvil con comprobante. Si alguno está vacío, la opción no se ofrece.</p>
+				<form id="saas-form-sinpe" class="row g-3 align-items-end" autocomplete="off">
+					<div class="col-md-3"><label class="form-label" for="sinpe-numero">Número SINPE</label>
+						<input id="sinpe-numero" class="form-control" maxlength="80" value="{{ sinpe_numero }}"></div>
+					<div class="col-md-5"><label class="form-label" for="sinpe-titular">Titular</label>
+						<input id="sinpe-titular" class="form-control" maxlength="80" value="{{ sinpe_titular }}"></div>
 					<div class="col-md-2"><button type="submit" class="btn btn-primary">Guardar</button></div>
 				</form>
 				<hr>

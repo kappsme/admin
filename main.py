@@ -13,6 +13,7 @@ import json
 from decimal import Decimal, InvalidOperation
 import saas_planes
 import saas_onvo
+import correo
 
 # ENV Variables
 load_dotenv()
@@ -1246,11 +1247,96 @@ def _saas_extender_gracia(cur, d):  # 8
 
 def _saas_guardar_gracia(cur, d):  # 9
     dias = _saas_entero(d.get("dias_gracia_pago"), "Los días de gracia", 365)
+    for clave in ("sinpe_numero", "sinpe_titular"):  # SINPE directo: vacíos = la opción no se ofrece en «Mi plan»
+        if clave in d:
+            valor = " ".join(str(d.get(clave) or "").split())
+            if len(valor) > 80:
+                raise SaasError("El número y el titular de SINPE admiten hasta 80 caracteres")
+            cur.execute("insert into kapps_db.saas_parametros (clave, valor) values (%s,%s) on duplicate key update valor=values(valor)", [clave, valor])
     cur.execute("insert into kapps_db.saas_parametros (clave, valor) values ('dias_gracia_pago', %s) on duplicate key update valor=values(valor)", [str(dias)])
 
 
+def _saas_correo_kapp(cur, kapp_id, asunto, cuerpo):
+    """Deja en g un correo para la KAPP (correo_factura o el de su cuenta de nivel 1 más antigua); crud_saas lo envía después del commit."""
+    cur.execute("select correo_factura from kapps_db.kapps where id=%s", [kapp_id])
+    k = cur.fetchone() or {}
+    destino = (k.get("correo_factura") or "").strip()
+    if "@" not in destino:
+        cur.execute("select email from kapps_db.accounts where kapp_id=%s and nivel=1 and email like '%%@%%' order by estado desc, id limit 1", [kapp_id])
+        c = cur.fetchone()
+        destino = c["email"] if c else None
+    if destino:
+        g.setdefault("saas_correos", []).append((destino, asunto, cuerpo))
+
+
+def _saas_pago_directo(cur, d):
+    """Pago `sinpe_directo` pendiente, bloqueado (FOR UPDATE). SaasError si no existe o ya se resolvió."""
+    pago_id = _saas_entero(d.get("pago_id"), "Pago", 2**31 - 1)
+    cur.execute("select * from kapps_db.saas_pagos_prepago where id=%s and metodo='sinpe_directo' for update", [pago_id])
+    pago = cur.fetchone()
+    if not pago:
+        raise SaasError("Pago inexistente")
+    if pago["estado"] != "pendiente":
+        raise SaasError(f"Ese pago ya está {pago['estado']}")
+    return pago
+
+
+def _saas_aprobar_pago(cur, d):  # 10
+    pago = _saas_pago_directo(cur, d)
+    if not saas_planes.confirmar_pago_prepago(cur, pago["id"], str(d.get("_actor") or "admin")):  # idempotente; con tarjeta viva no extiende
+        raise SaasError("No se aprobó: la KAPP tiene una suscripción con tarjeta viva. El pago quedó rechazado y registrado para reembolso manual")
+    cur.execute("select periodo_fin from kapps_db.saas_suscripciones where id=%s", [pago["suscripcion_id"]])
+    fin = cur.fetchone()["periodo_fin"]
+    _saas_correo_kapp(cur, pago["kapp_id"], "Su pago por SINPE fue aprobado",
+                      "Hola.\n\nAprobamos su pago por SINPE de %d %s. Su plan Pro queda pagado hasta el %s.\n\nKAPPS.me" % (
+                          pago["meses"], "mes" if pago["meses"] == 1 else "meses", fin.strftime("%d/%m/%Y") if fin else ""))
+
+
+def _saas_rechazar_pago(cur, d):  # 11
+    pago = _saas_pago_directo(cur, d)
+    motivo = " ".join(str(d.get("motivo") or "").split())
+    if not motivo:
+        raise SaasError("Escriba el motivo del rechazo")
+    if len(motivo) > 255:
+        raise SaasError("El motivo admite hasta 255 caracteres")
+    cur.execute("""update kapps_db.saas_pagos_prepago set estado='rechazado', motivo_rechazo=%s, resuelto=now(), resuelto_por=%s
+                    where id=%s and estado='pendiente'""", [motivo, str(d.get("_actor") or "admin")[:80], pago["id"]])
+    _saas_correo_kapp(cur, pago["kapp_id"], "No pudimos aprobar su pago por SINPE",
+                      "Hola.\n\nNo pudimos aprobar su pago por SINPE. Motivo: %s\n\nPuede enviar un nuevo comprobante desde «Mi plan».\n\nKAPPS.me" % motivo)
+
+
+SAAS_COMPROBANTES_MIME = ("image/jpeg", "image/png", "application/pdf")
+
+
+def saas_comprobante_respuesta(cur, pago_id):
+    """Respuesta con el archivo del comprobante: Content-Type del tipo validado al subirlo (solo los tres permitidos), inline y nosniff."""
+    cur.execute("select mime, contenido from kapps_db.saas_comprobantes where pago_id=%s", [pago_id])
+    f = cur.fetchone()
+    if not f or f["mime"] not in SAAS_COMPROBANTES_MIME:
+        abort(404)
+    resp = make_response(bytes(f["contenido"]))
+    resp.headers["Content-Type"] = f["mime"]
+    resp.headers["Content-Disposition"] = "inline"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
+@kapps_admin.route("/saas/comprobante/<int:pago_id>", methods=["GET"])
+def saas_comprobante(pago_id):
+    # solo con sesión de admin: before_request_func exige un token válido en toda ruta (sin sesión muestra el login)
+    if "token" not in session:
+        abort(403)
+    mysqlConn = DBConn()
+    cursor = mysqlConn.cursor(dictionary=True)
+    try:
+        return saas_comprobante_respuesta(cursor, pago_id)
+    finally:
+        cursor.close(); mysqlConn.close()
+
+
 SAAS_ACCIONES = {"1": _saas_guardar_plan, "2": _saas_guardar_limites, "3": _saas_guardar_addon, "4": _saas_guardar_plan_addons,
-                 "5": _saas_asignar_plan, "6": _saas_pasar_legado, "7": _saas_addon_kapp, "8": _saas_extender_gracia, "9": _saas_guardar_gracia}
+                 "5": _saas_asignar_plan, "6": _saas_pasar_legado, "7": _saas_addon_kapp, "8": _saas_extender_gracia, "9": _saas_guardar_gracia,
+                 "10": _saas_aprobar_pago, "11": _saas_rechazar_pago}
 
 
 @kapps_admin.route("/saas", methods=["GET"])
@@ -1288,9 +1374,18 @@ def saas():
     cobros = cursor.fetchall()
     cursor.execute("select valor from kapps_db.saas_parametros where clave='dias_gracia_pago'")
     fila = cursor.fetchone()
+    cursor.execute("select clave, valor from kapps_db.saas_parametros where clave in ('sinpe_numero','sinpe_titular')")
+    sinpe = {f["clave"]: f["valor"] for f in cursor.fetchall()}
+    cursor.execute("""select pp.id, pp.kapp_id, k.clave, k.name negocio, pp.meses, pp.monto, pp.moneda, pp.referencia,
+                             date_format(pp.creado,'%Y-%m-%d %H:%i') creado, c.mime
+                        from kapps_db.saas_pagos_prepago pp join kapps_db.kapps k on k.id=pp.kapp_id
+                        left join kapps_db.saas_comprobantes c on c.pago_id=pp.id
+                       where pp.metodo='sinpe_directo' and pp.estado='pendiente' order by pp.id""")
+    pagos_pendientes = cursor.fetchall()
     cursor.close(); mysqlConn.close()
     return render_template("saas.html", planes=planes, limites=limites, plan_addons=plan_addons, addons=addons, suscripciones=suscripciones,
                            addons_susc=addons_susc, kapps_legado=kapps_legado, cobros=cobros, dias_gracia=fila["valor"] if fila else "7",
+                           sinpe_numero=sinpe.get("sinpe_numero", ""), sinpe_titular=sinpe.get("sinpe_titular", ""), pagos_pendientes=pagos_pendientes,
                            claves_limite=SAAS_CLAVES_LIMITE, claves_booleanas=SAAS_CLAVES_BOOLEANAS, estados=SAAS_ESTADOS)
 
 
@@ -1302,11 +1397,14 @@ def crud_saas():
     accion = SAAS_ACCIONES.get(str(datos.get("saas_accion")))
     if accion is None:
         return {"result": "error", "reason": "Acción no válida"}, 400
+    datos["_actor"] = str(session.get("username") or "admin")  # lo fija el servidor, nunca el navegador
     mysqlConn = DBConn()
     cursor = mysqlConn.cursor(dictionary=True)
     try:
         aviso = accion(cursor, datos)
         mysqlConn.commit()
+        for destino, asunto, cuerpo in g.pop("saas_correos", []):  # después del commit: un fallo del correo no deshace la acción
+            correo.enviar([destino], asunto, cuerpo)
         return {"result": "success", "reason": aviso or ""}
     except SaasError as e:
         mysqlConn.rollback()
