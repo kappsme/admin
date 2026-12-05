@@ -248,27 +248,35 @@ class TestPreciosDePaquetesConLaVersion(Base):
         self.cur.execute("select estado, count(*) n from kapps_db.saas_paquete_precios where plan_version_id=%s group by estado", [v2["id"]])
         self.assertEqual({f["estado"]: f["n"] for f in self.cur.fetchall()}, {"publicada": 4})
 
+    def vista(self):
+        """Renderiza /saas con la conexión de la prueba (ve lo no confirmado y nada se confirma)."""
+        con = self.con
+
+        class Proxy:
+            def cursor(self, **k):
+                return con.cursor(**k)
+
+            def close(self):
+                pass
+        with mock.patch.dict(main.saas.__globals__, {"DBConn": lambda: Proxy()}), main.kapps_admin.test_request_context("/saas"):
+            return main.saas()
+
     def test_resumen_dice_cuantos_precios_se_publican(self):
         v1 = self.pro_v1()
         v2 = self.borrador_nuevo(v1)
-        self.con.commit()
-        self.cur.execute("select (select count(*) from kapps_db.saas_paquete_precios x join kapps_db.saas_paquete_versiones q on q.id=x.paquete_version_id "
-                         "where x.plan_version_id=%s and x.estado='borrador' and q.estado<>'retirada') n", [v2["id"]])
-        self.assertEqual(self.cur.fetchone()["n"], 5)
-        try:
-            with main.kapps_admin.test_request_context("/saas"):
-                html = main.saas()
-            self.assertIn("Se publican junto con ella 5 precios de paquetes", html)
-            self.cur.execute("delete from kapps_db.saas_paquete_precios where plan_version_id=%s", [v2["id"]])
-            self.con.commit()
-            with main.kapps_admin.test_request_context("/saas"):
-                self.assertIn("ATENCIÓN: no tiene precios de paquetes en borrador", main.saas())
-        finally:  # esta prueba confirma para que la vista lo vea: se deshace a mano (el borrador y sus filas)
-            self.cur.execute("delete from kapps_db.saas_paquete_precios where plan_version_id=%s", [v2["id"]])
-            self.cur.execute("delete from kapps_db.saas_plan_version_limites where version_id=%s", [v2["id"]])
-            self.cur.execute("delete from kapps_db.saas_plan_versiones where id=%s", [v2["id"]])
-            self.cur.execute("update kapps_db.saas_plan_versiones set estado='borrador', precio_mensual=0, onvo_price_id=null where codigo='PRO-v1'")
-            self.con.commit()
+        self.assertIn("Se publican junto con ella 5 precios de paquetes", self.vista())
+        self.cur.execute("delete from kapps_db.saas_paquete_precios where plan_version_id=%s", [v2["id"]])
+        self.assertIn("ATENCIÓN: no tiene precios de paquetes en borrador", self.vista())
+
+    def test_publicar_version_retira_el_precio_publicado_del_mismo_par(self):
+        v1 = self.pro_v1("borrador", 15000)
+        self.cur.execute("select id, paquete_version_id from kapps_db.saas_paquete_precios where plan_version_id=%s order by id limit 1", [v1["id"]])
+        fila = self.cur.fetchone()
+        main._saas_precio_publicar(self.cur, {"precio_id": fila["id"]})  # se puede publicar el precio de una versión aún borrador
+        main._saas_precio_guardar(self.cur, {"paquete_version_id": fila["paquete_version_id"], "plan_version_id": v1["id"], "precio": "1700"})
+        main._saas_version_publicar(self.cur, {"version_id": v1["id"]})
+        self.cur.execute("select estado, precio from kapps_db.saas_paquete_precios where plan_version_id=%s and paquete_version_id=%s order by id", [v1["id"], fila["paquete_version_id"]])
+        self.assertEqual([(f["estado"], f["precio"]) for f in self.cur.fetchall()], [("retirada", 1200), ("publicada", 1700)])
 
 
 class TestPromociones(Base):
@@ -396,8 +404,7 @@ class TestTerminos(Base):
 
 class TestVista(Base):
     def test_la_pagina_muestra_pestanas_nuevas_y_no_el_editor_viejo(self):
-        with main.kapps_admin.test_request_context("/saas"):
-            html = main.saas()
+        html = TestPreciosDePaquetesConLaVersion.vista(self)
         for texto in ("Precios por plan", "Promociones", "Términos", "Paquetes", "PRO-v1", "WA100-v1", "Clientes (activos)", "precios de paquetes"):
             self.assertIn(texto, html)
         self.assertNotIn("panel-addons", html)

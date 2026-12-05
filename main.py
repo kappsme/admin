@@ -1519,6 +1519,9 @@ def _saas_version_publicar(cur, d):  # 14
     cur.execute("update kapps_db.saas_plan_versiones set estado='publicada', onvo_price_id=%s, publicado=now(), publicado_por=%s where id=%s",
                 [price_id, str(d.get("_actor") or "admin")[:80], v["id"]])
     # sus precios de paquetes en borrador se publican con ella (salvo los de paquetes retirados)
+    cur.execute("""update kapps_db.saas_paquete_precios p join kapps_db.saas_paquete_precios x on x.plan_version_id=p.plan_version_id
+                        and x.paquete_version_id=p.paquete_version_id and x.estado='borrador'
+                      set p.estado='retirada' where p.plan_version_id=%s and p.estado='publicada'""", [v["id"]])  # como _saas_precio_publicar: una sola publicada por par
     cur.execute("""update kapps_db.saas_paquete_precios x join kapps_db.saas_paquete_versiones q on q.id=x.paquete_version_id
                       set x.estado='publicada', x.publicado=now() where x.plan_version_id=%s and x.estado='borrador' and q.estado<>'retirada'""", [v["id"]])
 
