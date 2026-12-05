@@ -5,6 +5,7 @@ Todas las funciones reciben un cursor dictionary=True. Una KAPP sin fila en saas
 límites None y todo permitido, es decir, el comportamiento de siempre."""
 import json
 from datetime import datetime, time, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal
 from zoneinfo import ZoneInfo
 
 SIN_LIMITE = 999  # valor que se escribe en los parámetros existentes cuando el límite del plan es ilimitado
@@ -57,14 +58,26 @@ def _escribir_param(cur, kapp_id, categoria, valor):
             cur.execute("insert into kapps_db.tx_params (kapp_id, tx_params_cat_id, valor) values (%s,%s,%s)", [kapp_id, str(cat), str(valor)])
 
 
-def plan_de(cur, kapp_id):
-    """Suscripción de la KAPP con los datos de su plan, o None si es Legado.
-    Si las tablas del SaaS no existen (el código se desplegó antes que el SQL) también devuelve None: todas las KAPPs se comportan como
-    Legado en vez de fallar. Es la puerta de todo el motor (limites, plan_limite, plan_permite, barberos_excedentes, sincronizar_kapp)."""
+_COLUMNAS_VERSION = """v.id, v.plan_id, v.numero, v.codigo, v.precio_mensual, v.wa_incluidos, v.estado, v.onvo_price_id,
+                       p.codigo plan_codigo, p.nombre, p.descripcion, p.moneda, p.precio_incluye_iva, p.visible, p.orden"""
+
+
+def version_por_id(cur, version_id):
+    """Fila de una versión de plan (cualquier estado) con los datos de su plan, o None."""
+    if not version_id:
+        return None
+    cur.execute("select " + _COLUMNAS_VERSION + """ from kapps_db.saas_plan_versiones v
+                     join kapps_db.saas_planes p on p.id = v.plan_id where v.id=%s""", [version_id])
+    return cur.fetchone()
+
+
+def version_publicada(cur, plan_codigo):
+    """Versión publicada más reciente del plan (por su código: 'free', 'pro'...) o None si no hay (o si las tablas del SaaS no existen).
+    Es la que se vende a los contratos nuevos; las suscripciones existentes siguen con la suya."""
     try:
-        cur.execute("""select s.id suscripcion_id, s.plan_id, p.codigo, p.nombre, s.estado, s.periodo_fin, s.gracia_hasta
-                         from kapps_db.saas_suscripciones s join kapps_db.saas_planes p on p.id = s.plan_id
-                        where s.kapp_id=%s""", [kapp_id])
+        cur.execute("select " + _COLUMNAS_VERSION + """ from kapps_db.saas_plan_versiones v
+                         join kapps_db.saas_planes p on p.id = v.plan_id
+                        where p.codigo=%s and p.activo=1 and v.estado='publicada' order by v.numero desc limit 1""", [plan_codigo])
     except Exception as e:
         if tabla_inexistente(e):
             return None
@@ -72,18 +85,61 @@ def plan_de(cur, kapp_id):
     return cur.fetchone()
 
 
+def version_de_contrato(cur, version_id, plan_codigo):
+    """Versión con la que se cierra un contrato nuevo: la que quedó fijada al iniciar el pago (version_id, aunque ya no esté publicada)
+    o, si no hay, la publicada del plan."""
+    return version_por_id(cur, version_id) or version_publicada(cur, plan_codigo)
+
+
+def _limites_de_version(cur, version_id):
+    cur.execute("select clave, valor from kapps_db.saas_plan_version_limites where version_id=%s", [version_id])
+    return {f["clave"]: f["valor"] for f in cur.fetchall()}
+
+
+def plan_de(cur, kapp_id):
+    """Suscripción de la KAPP con los datos de su plan y de su versión (version_id, version_codigo, wa_incluidos), o None si es Legado.
+    La versión es la propia de la suscripción (plan_version_id), aunque ya esté retirada; si no tiene o no es de su plan, la publicada del plan.
+    Si las tablas del SaaS no existen (el código se desplegó antes que el SQL) también devuelve None: todas las KAPPs se comportan como
+    Legado en vez de fallar. Es la puerta de todo el motor (limites, plan_limite, plan_permite, barberos_excedentes, sincronizar_kapp)."""
+    try:
+        cur.execute("""select s.id suscripcion_id, s.plan_id, p.codigo, p.nombre, s.estado, s.periodo_fin, s.gracia_hasta, s.plan_version_id
+                         from kapps_db.saas_suscripciones s join kapps_db.saas_planes p on p.id = s.plan_id
+                        where s.kapp_id=%s""", [kapp_id])
+        sus = cur.fetchone()
+        if not sus:
+            return None
+        version = version_por_id(cur, sus.pop("plan_version_id"))
+        if not version or version["plan_id"] != sus["plan_id"]:
+            version = version_publicada(cur, sus["codigo"])
+    except Exception as e:
+        if tabla_inexistente(e):
+            return None
+        raise
+    sus["version_id"] = version["id"] if version else None
+    sus["version_codigo"] = version["codigo"] if version else None
+    sus["wa_incluidos"] = version["wa_incluidos"] if version else 0
+    return sus
+
+
 def limites(cur, kapp_id):
-    """Límites del plan efectivo (Free si está degradada) más los add-ons; None = Legado. Valor None = ilimitado."""
+    """Límites del plan efectivo más los add-ons; None = Legado. Valor None = ilimitado. Salen de la versión de la suscripción
+    (aunque esté retirada); si está degradada, de la versión publicada de Free. Sin versión se usan los límites del plan (saas_plan_limites)."""
     sus = plan_de(cur, kapp_id)
     if not sus:
         return None
+    version_id = sus["version_id"]
+    plan_id = sus["plan_id"]
     if sus["estado"] == "degradada":
-        cur.execute("select id from kapps_db.saas_planes where codigo='free'")
-        plan_id = cur.fetchone()["id"]
+        free = version_publicada(cur, "free")
+        version_id = free["id"] if free else None
+        if not free:
+            cur.execute("select id from kapps_db.saas_planes where codigo='free'")
+            plan_id = cur.fetchone()["id"]
+    if version_id:
+        resultado = _limites_de_version(cur, version_id)
     else:
-        plan_id = sus["plan_id"]
-    cur.execute("select clave, valor from kapps_db.saas_plan_limites where plan_id=%s", [plan_id])
-    resultado = {f["clave"]: f["valor"] for f in cur.fetchall()}
+        cur.execute("select clave, valor from kapps_db.saas_plan_limites where plan_id=%s", [plan_id])
+        resultado = {f["clave"]: f["valor"] for f in cur.fetchall()}
     cur.execute("""select a.clave, sum(a.incremento * sa.cantidad) extra
                      from kapps_db.saas_suscripcion_addons sa join kapps_db.saas_addons a on a.id = sa.addon_id
                     where sa.suscripcion_id=%s group by a.clave""", [sus["suscripcion_id"]])
@@ -92,6 +148,51 @@ def limites(cur, kapp_id):
             continue  # ilimitado sigue ilimitado
         resultado[f["clave"]] = int(resultado.get(f["clave"]) or 0) + int(f["extra"])
     return resultado
+
+
+def catalogo_publicado(cur):
+    """Versiones publicadas de planes visibles y activos, en orden de presentación, listas para mostrar: cada una con `limites` (dict),
+    `paquetes` (paquetes publicados y a la venta que su matriz da a esa versión, por mensajes) y `promocion` (promoción de plan publicada y
+    dentro de su ventana, o None). Los borradores no aparecen. Sin tablas del SaaS: lista vacía."""
+    try:
+        cur.execute("select " + _COLUMNAS_VERSION + """ from kapps_db.saas_plan_versiones v
+                         join kapps_db.saas_planes p on p.id = v.plan_id
+                        where v.estado='publicada' and p.visible=1 and p.activo=1
+                          and v.numero = (select max(x.numero) from kapps_db.saas_plan_versiones x where x.plan_id=v.plan_id and x.estado='publicada')
+                        order by p.orden, p.id""")
+        versiones = cur.fetchall()
+        for v in versiones:
+            v["limites"] = _limites_de_version(cur, v["id"])
+            cur.execute("""select q.id paquete_version_id, q.codigo, q.descriptor, q.mensajes, q.vigencia_dias, x.precio
+                             from kapps_db.saas_paquete_precios x join kapps_db.saas_paquete_versiones q on q.id = x.paquete_version_id
+                             join kapps_db.saas_paquetes pq on pq.id = q.paquete_id
+                            where x.plan_version_id=%s and x.estado='publicada' and q.estado='publicada' and q.activo=1 and pq.activo=1
+                              and (q.venta_desde is null or q.venta_desde <= now()) and (q.venta_hasta is null or q.venta_hasta >= now())
+                            order by q.mensajes""", [v["id"]])
+            v["paquetes"] = cur.fetchall()
+            cur.execute("""select id, nombre, tipo, valor, meses, desde, hasta from kapps_db.saas_promociones
+                            where plan_version_id=%s and aplica='plan' and estado='publicada' and desde <= now() and hasta >= now()
+                            order by id desc limit 1""", [v["id"]])
+            v["promocion"] = cur.fetchone()
+    except Exception as e:
+        if tabla_inexistente(e):
+            return []
+        raise
+    return versiones
+
+
+def precio_con_iva(cur, total):
+    """Desglosa un precio con IVA incluido: {"total", "base", "iva", "porcentaje"}. El porcentaje es saas_parametros.iva_porcentaje
+    (13 si falta); base = total / (1 + porcentaje/100) redondeada al colón y iva = total - base (así siempre suman el total)."""
+    cur.execute("select valor from kapps_db.saas_parametros where clave='iva_porcentaje'")
+    fila = cur.fetchone()
+    try:
+        porcentaje = Decimal(str(fila["valor"]).strip()) if fila else Decimal(13)
+    except ArithmeticError:
+        porcentaje = Decimal(13)
+    total = Decimal(str(total))
+    base = (total / (1 + porcentaje / 100)).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+    return {"total": total, "base": base, "iva": total - base, "porcentaje": porcentaje}
 
 
 def plan_limite(cur, kapp_id, clave):
@@ -171,27 +272,38 @@ def barberos_excedentes(cur, kapp_id):
     return {f["id"] for f in cur.fetchall()[limite:]}
 
 
-def aplicar_plan(cur, kapp_id, codigo, estado="activa"):
-    """Crea o actualiza la suscripción de la KAPP y sincroniza. Devuelve el id de la suscripción."""
-    cur.execute("select id from kapps_db.saas_planes where codigo=%s", [codigo])
-    plan = cur.fetchone()
-    if not plan:
-        raise ValueError(f"Plan inexistente: {codigo}")
+def aplicar_version(cur, kapp_id, version_id, estado="activa"):
+    """Crea o actualiza la suscripción de la KAPP con esa versión de plan (publicada o retirada: una retirada la conservan quienes ya la
+    tenían; un borrador nunca se aplica) y sincroniza. Devuelve el id de la suscripción."""
+    version = version_por_id(cur, version_id)
+    if not version:
+        raise ValueError(f"Versión de plan inexistente: {version_id}")
+    if version["estado"] == "borrador":
+        raise ValueError(f"La versión {version['codigo']} está en borrador: no se puede asignar")
     cur.execute("select id from kapps_db.saas_suscripciones where kapp_id=%s", [kapp_id])
     existente = cur.fetchone()
     if existente:
         sid = existente["id"]
-        cur.execute("update kapps_db.saas_suscripciones set plan_id=%s, estado=%s where id=%s", [plan["id"], estado, sid])
+        cur.execute("update kapps_db.saas_suscripciones set plan_id=%s, plan_version_id=%s, estado=%s where id=%s",
+                    [version["plan_id"], version["id"], estado, sid])
     else:
         cur.execute("select licencias from kapps_db.kapps where id=%s", [kapp_id])
         kapp = cur.fetchone()
         previos = json.dumps({"licencias": kapp["licencias"] if kapp else None,
                               "LICENCIAS": _leer_param(cur, kapp_id, "LICENCIAS"), "CAJA": _leer_param(cur, kapp_id, "CAJA")})
-        cur.execute("insert into kapps_db.saas_suscripciones (kapp_id, plan_id, estado, valores_previos) values (%s,%s,%s,%s)",
-                    [kapp_id, plan["id"], estado, previos])
+        cur.execute("insert into kapps_db.saas_suscripciones (kapp_id, plan_id, plan_version_id, estado, valores_previos) values (%s,%s,%s,%s,%s)",
+                    [kapp_id, version["plan_id"], version["id"], estado, previos])
         sid = cur.lastrowid
     sincronizar_kapp(cur, kapp_id)
     return sid
+
+
+def aplicar_plan(cur, kapp_id, codigo, estado="activa"):
+    """Como aplicar_version pero por código de plan: usa la versión publicada de ese plan. ValueError si no hay."""
+    version = version_publicada(cur, codigo)
+    if not version:
+        raise ValueError(f"Plan inexistente o sin versión publicada: {codigo}")
+    return aplicar_version(cur, kapp_id, version["id"], estado)
 
 
 def pasar_a_legado(cur, kapp_id):
@@ -215,18 +327,22 @@ def pasar_a_legado(cur, kapp_id):
 
 def registrar_cobro_alerta(cur, pago, onvo_id, monto=None):
     """Dinero que ONVO (o admin) recibió y que no se pudo aplicar al plan: queda en saas_cobros con alerta=1 para reembolso manual
-    (spec §8.1). Idempotente por onvo_id."""
-    cur.execute("""insert into kapps_db.saas_cobros (kapp_id, suscripcion_id, onvo_id, monto, moneda, fecha, tipo, alerta)
-                   values (%s,%s,%s,%s,%s,now(),'renovacion',1)
+    (spec §8.1). Idempotente por onvo_id. `pago` es una fila de saas_pagos_prepago: el cobro es concepto 'prepago' y guarda el código
+    de su versión (plan_version_id) si la tiene."""
+    version = version_por_id(cur, pago.get("plan_version_id"))
+    cur.execute("""insert into kapps_db.saas_cobros (kapp_id, suscripcion_id, onvo_id, monto, moneda, fecha, tipo, concepto, version_codigo, alerta)
+                   values (%s,%s,%s,%s,%s,now(),'renovacion','prepago',%s,1)
                    on duplicate key update kapp_id=values(kapp_id), suscripcion_id=values(suscripcion_id), alerta=1""",
-                [pago["kapp_id"], pago["suscripcion_id"], str(onvo_id)[:80], pago["monto"] if monto is None else monto, pago["moneda"]])
+                [pago["kapp_id"], pago["suscripcion_id"], str(onvo_id)[:80], pago["monto"] if monto is None else monto, pago["moneda"],
+                 version["codigo"] if version else None])
 
 
 def confirmar_pago_prepago(cur, pago_id, actor):
     """Confirma un pago prepago pendiente (lo usan el webhook/verificación de ONVO y la aprobación manual de admin). Idempotente: solo actúa
-    si el pago está `pendiente` (devuelve False si no). Con la suscripción y el pago bloqueados: aplica el plan del pago como `activa`,
+    si el pago está `pendiente` (devuelve False si no). Con la suscripción y el pago bloqueados: aplica la versión del pago como `activa`,
     extiende periodo_fin `meses` desde max(ahora, periodo_fin) (hora de la BD, igual que el resto de periodo_fin), quita la gracia, registra
-    el cobro en saas_cobros (onvo_id = id del intent o `sinpe-<pago_id>`; tipo inicial en el primero, renovacion después) y marca `pagado`.
+    el cobro en saas_cobros (onvo_id = id del intent o `sinpe-<pago_id>`; tipo inicial en el primero, renovacion después; concepto
+    `prepago` y version_codigo de la versión pagada) y marca `pagado`.
     La suscripción queda como prepago: se borra el id de una suscripción con tarjeta ya terminada (si no, la tarea diaria no la vencería).
     Si hay una suscripción con tarjeta VIVA (activa, pendiente_pago o morosa) no se extiende nada (nunca se pagan los dos métodos en el mismo
     periodo): el pago pasa a `rechazado` y el cobro queda como alerta para reembolso manual; devuelve False.
@@ -238,8 +354,12 @@ def confirmar_pago_prepago(cur, pago_id, actor):
         return False
     cur.execute("select id, estado, onvo_subscription_id from kapps_db.saas_suscripciones where id=%s for update", [pago["suscripcion_id"]])
     sus = cur.fetchone()
-    cur.execute("select codigo from kapps_db.saas_planes where id=%s", [pago["plan_id"]])
-    plan = cur.fetchone()
+    # la versión que el cliente pagó (aunque ya no esté publicada); un pago anterior a las versiones: la publicada de su plan
+    plan = version_por_id(cur, pago.get("plan_version_id"))
+    if not plan:
+        cur.execute("select codigo from kapps_db.saas_planes where id=%s", [pago["plan_id"]])
+        fila = cur.fetchone()
+        plan = version_publicada(cur, fila["codigo"]) if fila else None
     cobro = pago["onvo_payment_intent_id"] or "sinpe-%d" % pago_id
     if not sus or not plan:
         motivo = "Pago recibido sin suscripción vigente (la KAPP cambió de plan o pasó a Legado): reembolso manual"
@@ -254,14 +374,14 @@ def confirmar_pago_prepago(cur, pago_id, actor):
         return False
     cur.execute("select count(*) n from kapps_db.saas_pagos_prepago where suscripcion_id=%s and estado='pagado'", [sus["id"]])
     tipo = "renovacion" if cur.fetchone()["n"] else "inicial"
-    aplicar_plan(cur, pago["kapp_id"], plan["codigo"], "activa")
+    aplicar_version(cur, pago["kapp_id"], plan["id"], "activa")
     cur.execute("""update kapps_db.saas_suscripciones set gracia_hasta=null, onvo_subscription_id=null, pro_pendiente_desde=null,
                           periodo_fin=date_add(greatest(now(), coalesce(periodo_fin, now())), interval %s month) where id=%s""",
                 [int(pago["meses"]), sus["id"]])
-    cur.execute("""insert into kapps_db.saas_cobros (kapp_id, suscripcion_id, onvo_id, monto, moneda, fecha, tipo, alerta)
-                   values (%s,%s,%s,%s,%s,now(),%s,0)
+    cur.execute("""insert into kapps_db.saas_cobros (kapp_id, suscripcion_id, onvo_id, monto, moneda, fecha, tipo, concepto, version_codigo, alerta)
+                   values (%s,%s,%s,%s,%s,now(),%s,'prepago',%s,0)
                    on duplicate key update kapp_id=values(kapp_id), suscripcion_id=values(suscripcion_id)""",
-                [pago["kapp_id"], sus["id"], cobro[:80], pago["monto"], pago["moneda"], tipo])
+                [pago["kapp_id"], sus["id"], cobro[:80], pago["monto"], pago["moneda"], tipo, plan["codigo"]])
     cur.execute("update kapps_db.saas_pagos_prepago set estado='pagado', resuelto=now(), resuelto_por=%s where id=%s", [str(actor)[:80], pago_id])
     return True
 

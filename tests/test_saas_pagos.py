@@ -25,6 +25,22 @@ import saas_planes  # noqa: E402
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
 
+def publicar_versiones(cur):
+    """En desarrollo las versiones v1 nacen en borrador y el motor solo asigna publicadas: la prueba publica las que usa dentro de su
+    transacción. Devuelve los estados originales para restaurarlos (aunque algo confirmara)."""
+    cur.execute("select id, estado, publicado, publicado_por from kapps_db.saas_plan_versiones where codigo in ('FREE-v1','PRO-v1','DELUXE-v1')")
+    previas = cur.fetchall()
+    cur.execute("update kapps_db.saas_plan_versiones set estado='publicada' where codigo in ('FREE-v1','PRO-v1','DELUXE-v1')")
+    return previas
+
+
+def restaurar_versiones(con, cur, previas):
+    for f in previas:
+        cur.execute("update kapps_db.saas_plan_versiones set estado=%s, publicado=%s, publicado_por=%s where id=%s",
+                    [f["estado"], f["publicado"], f["publicado_por"], f["id"]])
+    con.commit()
+
+
 class TestPagosDirectos(unittest.TestCase):
     def setUp(self):
         self.con = main.DBConn()
@@ -33,6 +49,7 @@ class TestPagosDirectos(unittest.TestCase):
         self.ctx.push()
         self.kapp = random.randint(900000, 990000)
         self.cur.execute("insert into kapps_db.kapps (id, name, owner, created_date, state, licencias, correo_factura) values (%s,'zzpagos','zzpagos',now(),'ACTIVE',1,'cliente@test.zz')", [self.kapp])
+        self.previas = publicar_versiones(self.cur)
         self.sus = saas_planes.aplicar_plan(self.cur, self.kapp, "free")
         self.cur.execute("select id, precio_mensual from kapps_db.saas_planes where codigo='pro'")
         self.pro = self.cur.fetchone()
@@ -41,7 +58,7 @@ class TestPagosDirectos(unittest.TestCase):
         self.ctx.pop()
         self.con.rollback()
         self.cur.execute("delete from kapps_db.kapps where id=%s", [self.kapp])
-        self.con.commit()
+        restaurar_versiones(self.con, self.cur, self.previas)
         self.con.close()
 
     def pago(self, meses=3, mime="image/png"):
@@ -158,6 +175,7 @@ class TestAccionesConCobroVivo(unittest.TestCase):
         self.cur = self.con.cursor(dictionary=True)
         self.kapp = random.randint(900000, 990000)
         self.cur.execute("insert into kapps_db.kapps (id, name, owner, created_date, state, licencias) values (%s,'zzacciones','zzacciones',now(),'ACTIVE',1)", [self.kapp])
+        self.previas = publicar_versiones(self.cur)
         self.sus = saas_planes.aplicar_plan(self.cur, self.kapp, "pro")
         self.llamadas, self.falla = [], None
         self.clave = os.environ.get("ONVO_SECRET_KEY")
@@ -173,7 +191,7 @@ class TestAccionesConCobroVivo(unittest.TestCase):
             os.environ["ONVO_SECRET_KEY"] = self.clave
         self.con.rollback()
         self.cur.execute("delete from kapps_db.kapps where id=%s", [self.kapp])
-        self.con.commit()
+        restaurar_versiones(self.con, self.cur, self.previas)
         self.con.close()
 
     def falso(self, metodo, ruta, datos=None, idempotencia=None):
@@ -252,6 +270,15 @@ class TestAccionesConCobroVivo(unittest.TestCase):
                 self.assertEqual(self.fila()["codigo"], "pro")
             self.cur.execute("delete from kapps_db.saas_pagos_prepago where id=%s", [pid])
         self.assertEqual(self.llamadas, [])
+
+    def test_asignar_plan_sin_version_publicada_no_cambia_nada(self):
+        self.tarjeta("activa")
+        self.cur.execute("update kapps_db.saas_plan_versiones set estado='borrador' where codigo='FREE-v1'")
+        with self.assertRaises(main.SaasError) as e:
+            self.asignar("free")
+        self.assertIn("versión publicada", str(e.exception))
+        self.assertEqual(self.llamadas, [])  # ni siquiera se toca la tarjeta
+        self.assertEqual(self.fila()["codigo"], "pro")
 
     def test_sin_tarjeta_no_llama_a_onvo(self):
         self.asignar("free")  # Pro de cortesía, sin tarjeta

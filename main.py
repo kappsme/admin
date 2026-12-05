@@ -1247,6 +1247,8 @@ def _saas_asignar_plan(cur, d):  # 5
     cur.execute("select codigo from kapps_db.saas_planes where codigo=%s", [str(d.get("codigo", ""))])
     if not cur.fetchone():
         raise SaasError("Plan inexistente")
+    if not saas_planes.version_publicada(cur, str(d["codigo"])):  # antes de tocar ONVO: un plan sin versión publicada no se asigna
+        raise SaasError("Ese plan no tiene una versión publicada: publíquela antes de asignarlo")
     _saas_soltar_cobros(cur, kapp_id)
     saas_planes.aplicar_plan(cur, kapp_id, str(d["codigo"]))
 
