@@ -1457,6 +1457,13 @@ def _saas_version_nueva(cur, d):  # 12 «Editar»: borrador nuevo copiando una v
     nueva = cur.lastrowid
     cur.execute("insert into kapps_db.saas_plan_version_limites (version_id, clave, valor) select %s, clave, valor from kapps_db.saas_plan_version_limites where version_id=%s",
                 [nueva, origen["id"]])
+    # los precios de paquetes del plan pasan al borrador (la publicada de la versión origen, o su borrador): quien edita cambia lo mínimo
+    cur.execute("""insert into kapps_db.saas_paquete_precios (paquete_version_id, plan_version_id, precio, estado)
+                   select x.paquete_version_id, %s, x.precio, 'borrador' from kapps_db.saas_paquete_precios x
+                     join kapps_db.saas_paquete_versiones q on q.id=x.paquete_version_id
+                    where x.plan_version_id=%s and q.estado<>'retirada' and (x.estado='publicada' or (x.estado='borrador' and not exists
+                          (select 1 from kapps_db.saas_paquete_precios y where y.plan_version_id=x.plan_version_id
+                              and y.paquete_version_id=x.paquete_version_id and y.estado='publicada')))""", [nueva, origen["id"]])
 
 
 def _saas_version_guardar(cur, d):  # 13 edita un borrador
@@ -1511,6 +1518,9 @@ def _saas_version_publicar(cur, d):  # 14
     cur.execute("update kapps_db.saas_plan_versiones set estado='retirada' where plan_id=%s and estado='publicada'", [v["plan_id"]])
     cur.execute("update kapps_db.saas_plan_versiones set estado='publicada', onvo_price_id=%s, publicado=now(), publicado_por=%s where id=%s",
                 [price_id, str(d.get("_actor") or "admin")[:80], v["id"]])
+    # sus precios de paquetes en borrador se publican con ella (salvo los de paquetes retirados)
+    cur.execute("""update kapps_db.saas_paquete_precios x join kapps_db.saas_paquete_versiones q on q.id=x.paquete_version_id
+                      set x.estado='publicada', x.publicado=now() where x.plan_version_id=%s and x.estado='borrador' and q.estado<>'retirada'""", [v["id"]])
 
 
 def _saas_plan_visibilidad(cur, d):  # 15 lo que aún gobierna el catálogo público: visible, activo y orden del plan
@@ -1649,12 +1659,12 @@ def _saas_precio_quitar(cur, d):  # 22 borrador: se borra; publicado: se retira 
 
 
 # ---- Promociones
-def _saas_promo_precio_base(cur, aplica, plan_version_id, paquete_version_id):
+def _saas_promo_precio_base(cur, aplica, plan_version_id, paquete_version_id, solo_publicada=False):
     if aplica == "plan":
         cur.execute("select precio_mensual p from kapps_db.saas_plan_versiones where id=%s", [plan_version_id])
         fila = cur.fetchone()
         return fila["p"] if fila else None
-    cur.execute("""select precio p from kapps_db.saas_paquete_precios where paquete_version_id=%s and plan_version_id=%s and estado in ('publicada','borrador')
+    cur.execute("""select precio p from kapps_db.saas_paquete_precios where paquete_version_id=%s and plan_version_id=%s and estado in ('publicada'""" + ("" if solo_publicada else ",'borrador'") + """)
                     order by (estado='publicada') desc, id desc limit 1""", [paquete_version_id, plan_version_id])
     fila = cur.fetchone()
     return fila["p"] if fila else None
@@ -1666,7 +1676,7 @@ def _saas_promo_descuento(tipo, valor, base):
     return resultado.quantize(Decimal("0.01"))
 
 
-def _saas_promo_validar(cur, p):
+def _saas_promo_validar(cur, p, solo_publicada=False):
     """p: aplica, plan_version_id, paquete_version_id, tipo, valor, meses, desde, hasta. Devuelve el precio base."""
     if p["aplica"] not in ("plan", "paquete") or p["tipo"] not in ("porcentaje", "monto"):
         raise SaasError("Tipo de promoción inválido")
@@ -1677,7 +1687,9 @@ def _saas_promo_validar(cur, p):
             raise SaasError("Los meses con descuento deben ser al menos 1")
     if p["desde"] >= p["hasta"]:
         raise SaasError("La fecha de inicio debe ser anterior a la de fin")
-    base = _saas_promo_precio_base(cur, p["aplica"], p["plan_version_id"], p["paquete_version_id"])
+    base = _saas_promo_precio_base(cur, p["aplica"], p["plan_version_id"], p["paquete_version_id"], solo_publicada)
+    if base is None and solo_publicada:
+        raise SaasError("Ese plan no tiene un precio publicado para el paquete: publique primero su precio en «Precios por plan»")
     if base is None:
         raise SaasError("Defina primero el precio al que se aplicará la promoción")
     if base <= 0:
@@ -1718,7 +1730,7 @@ def _saas_promo_guardar(cur, d):  # 23
 def _saas_promo_publicar(cur, d):  # 24 la de plan crea en ONVO el precio mensual del monto con descuento
     promo = _saas_fila(cur, "select * from kapps_db.saas_promociones where id=%s", _saas_entero(d.get("promo_id"), "Promoción", 2**31 - 1), "Promoción inexistente")
     _saas_borrador(promo, "La promoción")
-    base = _saas_promo_validar(cur, promo)  # el precio pudo cambiar desde que se guardó
+    base = _saas_promo_validar(cur, promo, solo_publicada=True)  # el precio pudo cambiar desde que se guardó
     cur.execute("select now() ahora")
     if promo["hasta"] <= cur.fetchone()["ahora"]:
         raise SaasError("La promoción ya terminó: ajuste las fechas antes de publicarla")
@@ -1805,7 +1817,9 @@ SAAS_ACCIONES = {"1": _saas_editor_viejo, "2": _saas_editor_viejo, "3": _saas_ed
 
 def _saas_catalogo(cursor):
     """Datos de las pestañas del catálogo: versiones de plan (con límites y clientes), paquetes, matriz de precios, promociones y términos."""
-    cursor.execute("""select v.*, (select count(*) from kapps_db.saas_suscripciones s where s.plan_version_id=v.id) clientes,
+    cursor.execute("""select v.*, (select count(*) from kapps_db.saas_suscripciones s where s.plan_version_id=v.id and s.estado in ('activa','pendiente_pago','morosa')) clientes,
+                             (select count(*) from kapps_db.saas_paquete_precios x join kapps_db.saas_paquete_versiones q on q.id=x.paquete_version_id
+                               where x.plan_version_id=v.id and x.estado='borrador' and q.estado<>'retirada') precios_pendientes,
                              date_format(v.publicado,'%Y-%m-%d %H:%i') publicado_txt
                         from kapps_db.saas_plan_versiones v order by v.plan_id, v.numero desc""")
     versiones = cursor.fetchall()
@@ -1892,6 +1906,7 @@ def crud_saas():
     mysqlConn = DBConn()
     cursor = mysqlConn.cursor(dictionary=True)
     try:
+        cursor.execute("SET session time_zone = '-6:00'")  # igual que saas(): las fechas se escriben en hora de Costa Rica
         aviso = accion(cursor, datos)
         mysqlConn.commit()
         for destino, asunto, cuerpo in g.pop("saas_correos", []):  # después del commit: un fallo del correo no deshace la acción

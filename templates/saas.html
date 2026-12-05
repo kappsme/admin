@@ -46,7 +46,7 @@
 				{% set vs = versiones_plan.get(p.id, []) %}
 				<div class="table-responsive">
 					<table class="tx-tabla">
-						<thead><tr><th>Versión</th><th>Estado</th><th class="num">Precio mensual (IVA incl.)</th><th class="num">WhatsApp incluidos</th><th>Límites</th><th class="num">Clientes</th><th>Precio ONVO</th><th></th></tr></thead>
+						<thead><tr><th>Versión</th><th>Estado</th><th class="num">Precio mensual (IVA incl.)</th><th class="num">WhatsApp incluidos</th><th>Límites</th><th class="num">Clientes (activos)</th><th>Precio ONVO</th><th></th></tr></thead>
 						<tbody>
 						{% for v in vs %}
 						<tr>
@@ -61,7 +61,7 @@
 							<td class="acciones">
 								{% if v.estado == 'borrador' %}
 								<button type="button" class="btn btn-primary btn-sm saas-publicar" data-accion="14" data-campos='{{ {"version_id": v.id}|tojson }}' data-titulo="Publicar {{ v.codigo }}" data-ok="Publicar"
-									data-resumen="Se publica {{ v.codigo }}: {{ '{:,.2f}'.format(v.precio_mensual) }} {{ p.moneda }} al mes (IVA incluido), {{ v.wa_incluidos }} mensajes de WhatsApp incluidos.{{ ' Se crea su precio en ONVO.' if v.precio_mensual > 0 else ' Es gratuita: no lleva precio en ONVO.' }} La versión publicada anterior pasa a retirada. Desde ese momento rige para los clientes y ya no se podrá editar.">Publicar</button>
+									data-resumen="Se publica {{ v.codigo }}: {{ '{:,.2f}'.format(v.precio_mensual) }} {{ p.moneda }} al mes (IVA incluido), {{ v.wa_incluidos }} mensajes de WhatsApp incluidos.{{ ' Se crea su precio en ONVO.' if v.precio_mensual > 0 else ' Es gratuita: no lleva precio en ONVO.' }} {{ ' Se publican junto con ella ' ~ v.precios_pendientes ~ ' precios de paquetes.' if v.precios_pendientes else ' ATENCIÓN: no tiene precios de paquetes en borrador; sus clientes no podrán comprar paquetes hasta que publique precios en «Precios por plan».' }} La versión publicada anterior pasa a retirada. Desde ese momento rige para los clientes y ya no se podrá editar.">Publicar</button>
 								{% else %}
 								<button type="button" class="btn btn-secondary btn-sm saas-accion" data-accion="12" data-campos='{{ {"plan_id": p.id, "version_id": v.id}|tojson }}'>Editar</button>
 								{% endif %}

@@ -228,6 +228,49 @@ class TestPaquetesYMatriz(Base):
             main._saas_precio_guardar(self.cur, {"paquete_version_id": q["id"], "plan_version_id": v1["id"], "precio": "0"})
 
 
+class TestPreciosDePaquetesConLaVersion(Base):
+    def test_editar_copia_precios_y_publicar_los_publica(self):
+        v1 = self.pro_v1()
+        self.cur.execute("select id from kapps_db.saas_paquete_precios where plan_version_id=%s", [v1["id"]])
+        ids = [f["id"] for f in self.cur.fetchall()]
+        self.assertEqual(len(ids), 5)
+        main._saas_precio_publicar(self.cur, {"precio_id": ids[0]})  # uno publicado, cuatro en borrador
+        self.cur.execute("select paquete_version_id from kapps_db.saas_paquete_precios where id=%s", [ids[0]])
+        pub_pq = self.cur.fetchone()["paquete_version_id"]
+        self.cur.execute("update kapps_db.saas_paquete_versiones set estado='retirada' where id=(select paquete_version_id from kapps_db.saas_paquete_precios where id=%s)", [ids[1]])
+        v2 = self.borrador_nuevo(v1)
+        self.cur.execute("select paquete_version_id, precio, estado from kapps_db.saas_paquete_precios where plan_version_id=%s", [v2["id"]])
+        copia = self.cur.fetchall()
+        self.assertEqual(len(copia), 4)  # el del paquete retirado no se copia
+        self.assertTrue(all(f["estado"] == "borrador" for f in copia))
+        self.assertIn(pub_pq, [f["paquete_version_id"] for f in copia])
+        main._saas_version_publicar(self.cur, {"version_id": v2["id"]})
+        self.cur.execute("select estado, count(*) n from kapps_db.saas_paquete_precios where plan_version_id=%s group by estado", [v2["id"]])
+        self.assertEqual({f["estado"]: f["n"] for f in self.cur.fetchall()}, {"publicada": 4})
+
+    def test_resumen_dice_cuantos_precios_se_publican(self):
+        v1 = self.pro_v1()
+        v2 = self.borrador_nuevo(v1)
+        self.con.commit()
+        self.cur.execute("select (select count(*) from kapps_db.saas_paquete_precios x join kapps_db.saas_paquete_versiones q on q.id=x.paquete_version_id "
+                         "where x.plan_version_id=%s and x.estado='borrador' and q.estado<>'retirada') n", [v2["id"]])
+        self.assertEqual(self.cur.fetchone()["n"], 5)
+        try:
+            with main.kapps_admin.test_request_context("/saas"):
+                html = main.saas()
+            self.assertIn("Se publican junto con ella 5 precios de paquetes", html)
+            self.cur.execute("delete from kapps_db.saas_paquete_precios where plan_version_id=%s", [v2["id"]])
+            self.con.commit()
+            with main.kapps_admin.test_request_context("/saas"):
+                self.assertIn("ATENCIÓN: no tiene precios de paquetes en borrador", main.saas())
+        finally:  # esta prueba confirma para que la vista lo vea: se deshace a mano (el borrador y sus filas)
+            self.cur.execute("delete from kapps_db.saas_paquete_precios where plan_version_id=%s", [v2["id"]])
+            self.cur.execute("delete from kapps_db.saas_plan_version_limites where version_id=%s", [v2["id"]])
+            self.cur.execute("delete from kapps_db.saas_plan_versiones where id=%s", [v2["id"]])
+            self.cur.execute("update kapps_db.saas_plan_versiones set estado='borrador', precio_mensual=0, onvo_price_id=null where codigo='PRO-v1'")
+            self.con.commit()
+
+
 class TestPromociones(Base):
     def datos(self, **extra):
         v1 = self.version("PRO-v1")
@@ -263,6 +306,22 @@ class TestPromociones(Base):
         self.assertEqual(self.cur.fetchone(), {"meses": None, "estado": "borrador", "paquete_version_id": q})
         with self.assertRaises(main.SaasError):
             main._saas_promo_guardar(self.cur, dict(base, paquete_version_id=""))
+
+    def test_publicar_promocion_de_paquete_exige_precio_publicado(self):
+        self.pro_v1("borrador", 15000)
+        self.cur.execute("select id from kapps_db.saas_paquete_versiones where codigo='WA100-v1'")
+        q = self.cur.fetchone()["id"]
+        main._saas_promo_guardar(self.cur, self.datos(aplica="paquete", paquete_version_id=q, meses="", tipo="monto", valor="300"))  # guarda contra el borrador
+        promo_id = self.cur.lastrowid
+        with self.assertRaises(main.SaasError) as e:
+            main._saas_promo_publicar(self.cur, {"promo_id": promo_id})
+        self.assertIn("precio publicado", str(e.exception))
+        self.cur.execute("select id from kapps_db.saas_paquete_precios where paquete_version_id=%s and plan_version_id=(select id from kapps_db.saas_plan_versiones where codigo='PRO-v1')", [q])
+        main._saas_precio_publicar(self.cur, {"precio_id": self.cur.fetchone()["id"]})
+        main._saas_promo_publicar(self.cur, {"promo_id": promo_id})
+        self.cur.execute("select estado from kapps_db.saas_promociones where id=%s", [promo_id])
+        self.assertEqual(self.cur.fetchone()["estado"], "publicada")
+        self.assertEqual(self.llamadas, [])  # paquete: sin ONVO
 
     def test_publicar_promocion_de_plan_crea_precio_promocional_en_onvo(self):
         v1 = self.pro_v1("publicada", 15000)
@@ -337,10 +396,9 @@ class TestTerminos(Base):
 
 class TestVista(Base):
     def test_la_pagina_muestra_pestanas_nuevas_y_no_el_editor_viejo(self):
-        self.con.commit()  # la vista lee con otra conexión: solo ve lo confirmado (el catálogo de desarrollo ya está ahí)
         with main.kapps_admin.test_request_context("/saas"):
             html = main.saas()
-        for texto in ("Precios por plan", "Promociones", "Términos", "Paquetes", "PRO-v1", "WA100-v1", "Clientes"):
+        for texto in ("Precios por plan", "Promociones", "Términos", "Paquetes", "PRO-v1", "WA100-v1", "Clientes (activos)", "precios de paquetes"):
             self.assertIn(texto, html)
         self.assertNotIn("panel-addons", html)
         self.assertNotIn("saas-form-limites", html)
