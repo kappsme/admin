@@ -10,11 +10,17 @@ from zoneinfo import ZoneInfo
 
 SIN_LIMITE = 999  # valor que se escribe en los parámetros existentes cuando el límite del plan es ilimitado
 TABLA_INEXISTENTE = 1146  # errno de MySQL/MariaDB «Table doesn't exist»
+COLUMNA_INEXISTENTE = 1054  # errno «Unknown column»: el SQL del SaaS quedó a medias
 
 
 def tabla_inexistente(error):
     """El error es de una tabla que no existe (el SQL del SaaS todavía no se corrió en este ambiente)."""
     return getattr(error, "errno", None) == TABLA_INEXISTENTE
+
+
+def esquema_sin_actualizar(error):
+    """La tabla o la columna del SaaS no existe todavía (el código se desplegó antes que el SQL o este quedó a medias)."""
+    return getattr(error, "errno", None) in (TABLA_INEXISTENTE, COLUMNA_INEXISTENTE)
 
 
 def _modulo_barberia(cur):
@@ -79,7 +85,7 @@ def version_publicada(cur, plan_codigo):
                          join kapps_db.saas_planes p on p.id = v.plan_id
                         where p.codigo=%s and p.activo=1 and v.estado='publicada' order by v.numero desc limit 1""", [plan_codigo])
     except Exception as e:
-        if tabla_inexistente(e):
+        if esquema_sin_actualizar(e):
             return None
         raise
     return cur.fetchone()
@@ -99,7 +105,7 @@ def _limites_de_version(cur, version_id):
 def plan_de(cur, kapp_id):
     """Suscripción de la KAPP con los datos de su plan y de su versión (version_id, version_codigo, wa_incluidos), o None si es Legado.
     La versión es la propia de la suscripción (plan_version_id), aunque ya esté retirada; si no tiene o no es de su plan, la publicada del plan.
-    Si las tablas del SaaS no existen (el código se desplegó antes que el SQL) también devuelve None: todas las KAPPs se comportan como
+    Si las tablas o columnas del SaaS no existen (el código se desplegó antes que el SQL, o este quedó a medias) también devuelve None: todas las KAPPs se comportan como
     Legado en vez de fallar. Es la puerta de todo el motor (limites, plan_limite, plan_permite, barberos_excedentes, sincronizar_kapp)."""
     try:
         cur.execute("""select s.id suscripcion_id, s.plan_id, p.codigo, p.nombre, s.estado, s.periodo_fin, s.gracia_hasta, s.plan_version_id
@@ -112,7 +118,7 @@ def plan_de(cur, kapp_id):
         if not version or version["plan_id"] != sus["plan_id"]:
             version = version_publicada(cur, sus["codigo"])
     except Exception as e:
-        if tabla_inexistente(e):
+        if esquema_sin_actualizar(e):
             return None
         raise
     sus["version_id"] = version["id"] if version else None
@@ -175,7 +181,7 @@ def catalogo_publicado(cur):
                             order by id desc limit 1""", [v["id"]])
             v["promocion"] = cur.fetchone()
     except Exception as e:
-        if tabla_inexistente(e):
+        if esquema_sin_actualizar(e):
             return []
         raise
     return versiones

@@ -3,6 +3,7 @@
     docker exec -w /app/codigo tx-admin-1 python3 -m unittest tests.test_saas_pagos -v
 
 Usa la base de desarrollo dentro de una transacción que se revierte; kapps es MyISAM, así que la KAPP de prueba se borra a mano."""
+import json
 import os
 import random
 import sys
@@ -25,20 +26,55 @@ import saas_planes  # noqa: E402
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
 
-def publicar_versiones(cur):
-    """En desarrollo las versiones v1 nacen en borrador y el motor solo asigna publicadas: la prueba publica las que usa dentro de su
-    transacción. Devuelve los estados originales para restaurarlos (aunque algo confirmara)."""
-    cur.execute("select id, estado, publicado, publicado_por from kapps_db.saas_plan_versiones where codigo in ('FREE-v1','PRO-v1','DELUXE-v1')")
-    previas = cur.fetchall()
-    cur.execute("update kapps_db.saas_plan_versiones set estado='publicada' where codigo in ('FREE-v1','PRO-v1','DELUXE-v1')")
-    return previas
+SNAPSHOT = os.path.join(RAIZ, "tests", ".snapshot_catalogo_admin.json")
+CODIGOS = ("FREE-v1", "PRO-v1", "DELUXE-v1")
 
 
-def restaurar_versiones(con, cur, previas):
-    for f in previas:
+def _restaurar_desde(con, cur, filas):
+    for f in filas:
         cur.execute("update kapps_db.saas_plan_versiones set estado=%s, publicado=%s, publicado_por=%s where id=%s",
                     [f["estado"], f["publicado"], f["publicado_por"], f["id"]])
     con.commit()
+
+
+def setUpModule():
+    """Las pruebas publican las versiones v1 (que en desarrollo son borradores del usuario) dentro de su transacción. Por si algo llegara a
+    confirmarse, o el proceso muriera a medias, antes de empezar se guarda una foto en un archivo; si ya hay una, una corrida anterior
+    murió: se restaura primero (nunca se toma un catálogo dañado como el original)."""
+    con = main.DBConn()
+    cur = con.cursor(dictionary=True)
+    try:
+        if os.path.exists(SNAPSHOT):
+            with open(SNAPSHOT, encoding="utf-8") as f:
+                _restaurar_desde(con, cur, json.load(f))
+        cur.execute("select id, estado, publicado, publicado_por from kapps_db.saas_plan_versiones where codigo in ('FREE-v1','PRO-v1','DELUXE-v1')")
+        with open(SNAPSHOT, "w", encoding="utf-8") as f:
+            json.dump(cur.fetchall(), f, default=str)
+        con.commit()
+    finally:
+        con.close()
+
+
+def tearDownModule():
+    if os.path.exists(SNAPSHOT):
+        con = main.DBConn()
+        try:
+            with open(SNAPSHOT, encoding="utf-8") as f:
+                _restaurar_desde(con, con.cursor(dictionary=True), json.load(f))
+        finally:
+            con.close()
+        os.remove(SNAPSHOT)
+
+
+def publicar_versiones(cur):
+    """Publica las v1 dentro de la transacción de la prueba (se revierte)."""
+    cur.execute("update kapps_db.saas_plan_versiones set estado='publicada' where codigo in ('FREE-v1','PRO-v1','DELUXE-v1')")
+
+
+def restaurar_versiones(con, cur):
+    """Tras revertir, deja las v1 como en la foto del módulo (no como las capturó cada prueba)."""
+    with open(SNAPSHOT, encoding="utf-8") as f:
+        _restaurar_desde(con, cur, json.load(f))
 
 
 class TestPagosDirectos(unittest.TestCase):
@@ -49,7 +85,7 @@ class TestPagosDirectos(unittest.TestCase):
         self.ctx.push()
         self.kapp = random.randint(900000, 990000)
         self.cur.execute("insert into kapps_db.kapps (id, name, owner, created_date, state, licencias, correo_factura) values (%s,'zzpagos','zzpagos',now(),'ACTIVE',1,'cliente@test.zz')", [self.kapp])
-        self.previas = publicar_versiones(self.cur)
+        publicar_versiones(self.cur)
         self.sus = saas_planes.aplicar_plan(self.cur, self.kapp, "free")
         self.cur.execute("select id, precio_mensual from kapps_db.saas_planes where codigo='pro'")
         self.pro = self.cur.fetchone()
@@ -58,7 +94,7 @@ class TestPagosDirectos(unittest.TestCase):
         self.ctx.pop()
         self.con.rollback()
         self.cur.execute("delete from kapps_db.kapps where id=%s", [self.kapp])
-        restaurar_versiones(self.con, self.cur, self.previas)
+        restaurar_versiones(self.con, self.cur)
         self.con.close()
 
     def pago(self, meses=3, mime="image/png"):
@@ -175,7 +211,7 @@ class TestAccionesConCobroVivo(unittest.TestCase):
         self.cur = self.con.cursor(dictionary=True)
         self.kapp = random.randint(900000, 990000)
         self.cur.execute("insert into kapps_db.kapps (id, name, owner, created_date, state, licencias) values (%s,'zzacciones','zzacciones',now(),'ACTIVE',1)", [self.kapp])
-        self.previas = publicar_versiones(self.cur)
+        publicar_versiones(self.cur)
         self.sus = saas_planes.aplicar_plan(self.cur, self.kapp, "pro")
         self.llamadas, self.falla = [], None
         self.clave = os.environ.get("ONVO_SECRET_KEY")
@@ -191,7 +227,7 @@ class TestAccionesConCobroVivo(unittest.TestCase):
             os.environ["ONVO_SECRET_KEY"] = self.clave
         self.con.rollback()
         self.cur.execute("delete from kapps_db.kapps where id=%s", [self.kapp])
-        restaurar_versiones(self.con, self.cur, self.previas)
+        restaurar_versiones(self.con, self.cur)
         self.con.close()
 
     def falso(self, metodo, ruta, datos=None, idempotencia=None):
