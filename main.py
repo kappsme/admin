@@ -10,6 +10,8 @@ from dotenv import load_dotenv
 import mysql.connector
 import esquemas
 import json
+from decimal import Decimal, InvalidOperation
+import saas_planes
 
 # ENV Variables
 load_dotenv()
@@ -1028,6 +1030,252 @@ def crud_parlevel():
         return {"result": "error", "reason": "Acción no válida"}, 400
     except (TypeError, ValueError):
         return {"result": "error", "reason": "Datos inválidos"}, 400
+    finally:
+        cursor.close()
+        mysqlConn.close()
+
+
+# PLANES SAAS: planes, límites, add-ons, suscripciones, cobros y parámetros (tablas saas_* de kapps_db)
+SAAS_CLAVES_LIMITE = ("usuarios", "sucursales", "barberos", "citas_dia", "qr", "correo", "whatsapp", "caja")
+SAAS_CLAVES_BOOLEANAS = ("qr", "correo", "whatsapp", "caja")
+SAAS_ESTADOS = ("activa", "pendiente_pago", "morosa", "cancelada_fin_periodo", "degradada")
+
+
+class SaasError(Exception):
+    """Dato inválido en una acción de Planes SaaS: el mensaje se devuelve tal cual al navegador."""
+
+
+def _saas_entero(valor, nombre, maximo=1000000):
+    try:
+        n = int(str(valor).strip())
+    except (TypeError, ValueError):
+        raise SaasError(f"{nombre} debe ser un número entero")
+    if not 0 <= n <= maximo:
+        raise SaasError(f"{nombre} debe estar entre 0 y {maximo}")
+    return n
+
+
+def _saas_decimal(valor, nombre):
+    try:
+        d = Decimal(str(valor).strip().replace(",", "."))
+    except (InvalidOperation, AttributeError):
+        raise SaasError(f"{nombre} debe ser un número")
+    if not d.is_finite() or d < 0 or d > Decimal("99999999.99"):
+        raise SaasError(f"{nombre} debe ser mayor o igual a 0")
+    return d.quantize(Decimal("0.01"))
+
+
+def _saas_bit(valor):
+    return 1 if str(valor).strip().lower() in ("1", "true", "si", "sí", "on") else 0
+
+
+def _saas_plan(cur, plan_id):
+    cur.execute("select id, codigo, nombre from kapps_db.saas_planes where id=%s", [_saas_entero(plan_id, "Plan", 2**31 - 1)])
+    plan = cur.fetchone()
+    if not plan:
+        raise SaasError("Plan inexistente")
+    return plan
+
+
+def _saas_kapp(cur, kapp_id):
+    cur.execute("select id from kapps_db.kapps where id=%s", [_saas_entero(kapp_id, "KAPP", 2**31 - 1)])
+    fila = cur.fetchone()
+    if not fila:
+        raise SaasError("KAPP inexistente")
+    return fila["id"]
+
+
+def _saas_suscripcion(cur, kapp_id):
+    cur.execute("select id, gracia_hasta from kapps_db.saas_suscripciones where kapp_id=%s", [kapp_id])
+    sus = cur.fetchone()
+    if not sus:
+        raise SaasError("La KAPP es Legado (no tiene plan); asígnele un plan primero")
+    return sus
+
+
+def _saas_resincronizar_plan(cur, plan):
+    """Re-sincroniza las KAPPs cuya suscripción usa el plan (y las degradadas si el plan es Free)."""
+    cur.execute("select kapp_id from kapps_db.saas_suscripciones where plan_id=%s or (estado='degradada' and %s='free')", [plan["id"], plan["codigo"]])
+    for fila in cur.fetchall():
+        saas_planes.sincronizar_kapp(cur, fila["kapp_id"])
+
+
+def _saas_guardar_plan(cur, d):  # 1
+    plan = _saas_plan(cur, d.get("plan_id"))
+    nombre = str(d.get("nombre", "")).strip()
+    descripcion = str(d.get("descripcion", "") or "").strip()
+    if not 1 <= len(nombre) <= 60:
+        raise SaasError("El nombre debe tener entre 1 y 60 caracteres")
+    if len(descripcion) > 255:
+        raise SaasError("La descripción admite hasta 255 caracteres")
+    cur.execute("update kapps_db.saas_planes set nombre=%s, descripcion=%s, precio_mensual=%s, visible=%s, activo=%s, orden=%s where id=%s",
+                [nombre, descripcion or None, _saas_decimal(d.get("precio_mensual"), "El precio"), _saas_bit(d.get("visible")),
+                 _saas_bit(d.get("activo")), _saas_entero(d.get("orden"), "El orden", 9999), plan["id"]])
+
+
+def _saas_guardar_limites(cur, d):  # 2
+    plan = _saas_plan(cur, d.get("plan_id"))
+    recibidos = d.get("limites")
+    if not isinstance(recibidos, dict) or set(recibidos) != set(SAAS_CLAVES_LIMITE):
+        raise SaasError("Límites incompletos")
+    nuevos = {}
+    for clave in SAAS_CLAVES_LIMITE:
+        crudo = recibidos[clave]
+        if clave in SAAS_CLAVES_BOOLEANAS:
+            nuevos[clave] = _saas_bit(crudo)
+        elif crudo is None or str(crudo).strip() == "":
+            nuevos[clave] = None  # vacío = ilimitado
+        else:
+            nuevos[clave] = _saas_entero(crudo, f"El límite «{clave}»")
+    for clave, valor in nuevos.items():
+        cur.execute("insert into kapps_db.saas_plan_limites (plan_id, clave, valor) values (%s,%s,%s) on duplicate key update valor=values(valor)",
+                    [plan["id"], clave, valor])
+    _saas_resincronizar_plan(cur, plan)
+
+
+def _saas_guardar_addon(cur, d):  # 3
+    addon_id = _saas_entero(d.get("addon_id"), "Add-on", 2**31 - 1)
+    nombre = str(d.get("nombre", "")).strip()
+    if not 1 <= len(nombre) <= 60:
+        raise SaasError("El nombre debe tener entre 1 y 60 caracteres")
+    cur.execute("update kapps_db.saas_addons set nombre=%s, precio_mensual=%s, incremento=%s, activo=%s where id=%s",
+                [nombre, _saas_decimal(d.get("precio_mensual"), "El precio"), _saas_entero(d.get("incremento"), "El incremento", 1000), _saas_bit(d.get("activo")), addon_id])
+    cur.execute("select 1 from kapps_db.saas_addons where id=%s", [addon_id])
+    if not cur.fetchone():
+        raise SaasError("Add-on inexistente")
+
+
+def _saas_guardar_plan_addons(cur, d):  # 4
+    plan = _saas_plan(cur, d.get("plan_id"))
+    ids = d.get("addon_ids")
+    if not isinstance(ids, list):
+        raise SaasError("Lista de add-ons inválida")
+    ids = sorted({_saas_entero(i, "Add-on", 2**31 - 1) for i in ids})
+    if ids:
+        cur.execute("select id from kapps_db.saas_addons where id in (%s)" % ",".join(["%s"] * len(ids)), ids)
+        if len(cur.fetchall()) != len(ids):
+            raise SaasError("Add-on inexistente")
+    cur.execute("delete from kapps_db.saas_plan_addons where plan_id=%s", [plan["id"]])
+    for i in ids:
+        cur.execute("insert into kapps_db.saas_plan_addons (plan_id, addon_id) values (%s,%s)", [plan["id"], i])
+
+
+def _saas_asignar_plan(cur, d):  # 5
+    kapp_id = _saas_kapp(cur, d.get("kapp_id"))
+    cur.execute("select codigo from kapps_db.saas_planes where codigo=%s", [str(d.get("codigo", ""))])
+    if not cur.fetchone():
+        raise SaasError("Plan inexistente")
+    saas_planes.aplicar_plan(cur, kapp_id, str(d["codigo"]))
+
+
+def _saas_pasar_legado(cur, d):  # 6
+    kapp_id = _saas_kapp(cur, d.get("kapp_id"))
+    _saas_suscripcion(cur, kapp_id)
+    saas_planes.pasar_a_legado(cur, kapp_id)
+
+
+def _saas_addon_kapp(cur, d):  # 7
+    kapp_id = _saas_kapp(cur, d.get("kapp_id"))
+    sus = _saas_suscripcion(cur, kapp_id)
+    addon_id = _saas_entero(d.get("addon_id"), "Add-on", 2**31 - 1)
+    cur.execute("select id from kapps_db.saas_addons where id=%s", [addon_id])
+    if not cur.fetchone():
+        raise SaasError("Add-on inexistente")
+    if d.get("operacion") == "asignar":
+        cantidad = _saas_entero(d.get("cantidad", 1), "La cantidad", 1000)
+        if cantidad < 1:
+            raise SaasError("La cantidad debe ser al menos 1")
+        cur.execute("""insert into kapps_db.saas_suscripcion_addons (suscripcion_id, addon_id, cantidad, origen) values (%s,%s,%s,'admin')
+                       on duplicate key update cantidad=values(cantidad), origen='admin'""", [sus["id"], addon_id, cantidad])
+    elif d.get("operacion") == "quitar":
+        cur.execute("delete from kapps_db.saas_suscripcion_addons where suscripcion_id=%s and addon_id=%s and origen='admin'", [sus["id"], addon_id])
+        if cur.rowcount == 0:
+            raise SaasError("Ese add-on no está asignado desde admin")
+    else:
+        raise SaasError("Operación no válida")
+    saas_planes.sincronizar_kapp(cur, kapp_id)
+
+
+def _saas_extender_gracia(cur, d):  # 8
+    kapp_id = _saas_kapp(cur, d.get("kapp_id"))
+    sus = _saas_suscripcion(cur, kapp_id)
+    dias = _saas_entero(d.get("dias"), "Los días", 365)
+    if dias < 1:
+        raise SaasError("Los días deben ser al menos 1")
+    cur.execute("update kapps_db.saas_suscripciones set gracia_hasta = date_add(greatest(now(), coalesce(gracia_hasta, now())), interval %s day) where id=%s", [dias, sus["id"]])
+
+
+def _saas_guardar_gracia(cur, d):  # 9
+    dias = _saas_entero(d.get("dias_gracia_pago"), "Los días de gracia", 365)
+    cur.execute("insert into kapps_db.saas_parametros (clave, valor) values ('dias_gracia_pago', %s) on duplicate key update valor=values(valor)", [str(dias)])
+
+
+SAAS_ACCIONES = {"1": _saas_guardar_plan, "2": _saas_guardar_limites, "3": _saas_guardar_addon, "4": _saas_guardar_plan_addons,
+                 "5": _saas_asignar_plan, "6": _saas_pasar_legado, "7": _saas_addon_kapp, "8": _saas_extender_gracia, "9": _saas_guardar_gracia}
+
+
+@kapps_admin.route("/saas", methods=["GET"])
+def saas():
+    mysqlConn = DBConn()
+    cursor = mysqlConn.cursor(dictionary=True)
+    cursor.execute("SET session time_zone = '-6:00'")
+    cursor.execute("select * from kapps_db.saas_planes order by orden, id")
+    planes = cursor.fetchall()
+    cursor.execute("select plan_id, clave, valor from kapps_db.saas_plan_limites")
+    limites = {}
+    for f in cursor.fetchall():
+        limites.setdefault(f["plan_id"], {})[f["clave"]] = f["valor"]
+    cursor.execute("select plan_id, addon_id from kapps_db.saas_plan_addons")
+    plan_addons = {}
+    for f in cursor.fetchall():
+        plan_addons.setdefault(f["plan_id"], []).append(f["addon_id"])
+    cursor.execute("select * from kapps_db.saas_addons order by id")
+    addons = cursor.fetchall()
+    cursor.execute("""select s.id, s.kapp_id, k.clave, k.name negocio, p.codigo plan_codigo, p.nombre plan, s.estado,
+                             date_format(s.periodo_fin,'%Y-%m-%d') periodo_fin, date_format(s.gracia_hasta,'%Y-%m-%d') gracia_hasta
+                        from kapps_db.saas_suscripciones s join kapps_db.kapps k on k.id=s.kapp_id
+                        join kapps_db.saas_planes p on p.id=s.plan_id order by s.estado='morosa' desc, k.name""")
+    suscripciones = cursor.fetchall()
+    cursor.execute("""select sa.suscripcion_id, sa.addon_id, sa.cantidad, sa.origen, a.nombre from kapps_db.saas_suscripcion_addons sa
+                        join kapps_db.saas_addons a on a.id=sa.addon_id""")
+    addons_susc = {}
+    for f in cursor.fetchall():
+        addons_susc.setdefault(f["suscripcion_id"], []).append(f)
+    cursor.execute("select id, clave, name from kapps_db.kapps where id not in (select kapp_id from kapps_db.saas_suscripciones) order by name")
+    kapps_legado = cursor.fetchall()
+    cursor.execute("""select c.id, k.clave, k.name negocio, k.correo_factura, c.onvo_id, c.monto, c.moneda, c.tipo, c.alerta,
+                             date_format(c.fecha,'%Y-%m-%d %H:%i') fecha, date_format(c.fecha,'%Y-%m') mes
+                        from kapps_db.saas_cobros c left join kapps_db.kapps k on k.id=c.kapp_id order by c.fecha desc limit 500""")
+    cobros = cursor.fetchall()
+    cursor.execute("select valor from kapps_db.saas_parametros where clave='dias_gracia_pago'")
+    fila = cursor.fetchone()
+    cursor.close(); mysqlConn.close()
+    return render_template("saas.html", planes=planes, limites=limites, plan_addons=plan_addons, addons=addons, suscripciones=suscripciones,
+                           addons_susc=addons_susc, kapps_legado=kapps_legado, cobros=cobros, dias_gracia=fila["valor"] if fila else "7",
+                           claves_limite=SAAS_CLAVES_LIMITE, claves_booleanas=SAAS_CLAVES_BOOLEANAS, estados=SAAS_ESTADOS)
+
+
+@kapps_admin.route("/crud_saas", methods=["POST"])
+def crud_saas():
+    datos = request.get_json(silent=True)
+    if not isinstance(datos, dict):
+        return {"result": "error", "reason": "Datos inválidos"}, 400
+    accion = SAAS_ACCIONES.get(str(datos.get("saas_accion")))
+    if accion is None:
+        return {"result": "error", "reason": "Acción no válida"}, 400
+    mysqlConn = DBConn()
+    cursor = mysqlConn.cursor(dictionary=True)
+    try:
+        accion(cursor, datos)
+        mysqlConn.commit()
+        return {"result": "success", "reason": ""}
+    except SaasError as e:
+        mysqlConn.rollback()
+        return {"result": "error", "reason": str(e)}
+    except Exception:
+        mysqlConn.rollback()
+        kapps_admin.logger.exception("crud_saas falló")
+        return {"result": "error", "reason": "No se pudo guardar; intente de nuevo"}, 500
     finally:
         cursor.close()
         mysqlConn.close()

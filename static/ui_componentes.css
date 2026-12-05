@@ -169,3 +169,12 @@ input[type=file]:active::file-selector-button { transform: scale(.97); }
 .tx-temas-tabs button[aria-selected="true"] { background: var(--tema); color: #fff; }
 .tx-temas-tabs button:focus-visible { outline: 3px solid var(--tema); outline-offset: 2px; }
 .tx-temas[hidden] { display: none; }
+
+/* PLANES SAAS (saas.html) */
+.saas-ayuda { color: var(--texto-2); font-size: var(--t-xs); margin: 0 0 var(--e3); }
+.saas-page .nav-tabs .nav-link { color: var(--texto-2); }
+.saas-page .nav-tabs .nav-link.active { color: var(--tema-tinta); font-weight: 600; }
+.saas-page .tx-tabla tr.saas-morosa td, .saas-page .tx-tabla tr.saas-alerta td { background: var(--error-suave); }
+.saas-page .tx-tabla tr.saas-mes td { background: var(--tema-suave); color: var(--tema-tinta); }
+.saas-quitar-addon { border: 0; background: none; padding: 0 0 0 var(--e1); color: inherit; font-weight: 700; line-height: 1; cursor: pointer; }
+.saas-agregar-addon { display: inline-flex; gap: var(--e2); align-items: center; }

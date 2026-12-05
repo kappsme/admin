@@ -1,0 +1,215 @@
+{% extends 'base_layout.html' %}
+
+{% block content %}
+{% set nombres_limite = {'usuarios': 'Usuarios', 'sucursales': 'Sucursales', 'barberos': 'Barberos', 'citas_dia': 'Citas por día',
+                         'qr': 'QR', 'correo': 'Correo', 'whatsapp': 'WhatsApp', 'caja': 'Caja'} %}
+<div id="saas-root" class="saas-page">
+
+	<div class="tx-pagina">
+		<div>
+			<h1>Planes SaaS</h1>
+			<p>Planes, add-ons, suscripciones y cobros del registro autoservicio.</p>
+		</div>
+		<div class="tx-acciones"><a class="btn btn-secondary" href="{{ url_for('home') }}">Volver</a></div>
+	</div>
+
+	<ul class="nav nav-tabs mb-3" id="saas-tabs" role="tablist">
+		{% for id, titulo in [('planes','Planes'),('addons','Add-ons'),('suscripciones','Suscripciones'),('cobros','Cobros'),('parametros','Parámetros')] %}
+		<li class="nav-item" role="presentation">
+			<button class="nav-link {{ 'active' if loop.first }}" id="tab-{{ id }}" data-bs-toggle="tab" data-bs-target="#panel-{{ id }}" type="button"
+				role="tab" aria-controls="panel-{{ id }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ titulo }}</button>
+		</li>
+		{% endfor %}
+	</ul>
+
+	<div class="tab-content">
+
+		<!-- PLANES -->
+		<div class="tab-pane fade show active" id="panel-planes" role="tabpanel" aria-labelledby="tab-planes">
+			{% for p in planes %}
+			<section class="tx-panel saas-plan" data-plan-id="{{ p.id }}">
+				<h2>{{ p.nombre }} <span class="tx-pil tema">{{ p.codigo }}</span>
+					{% if not p.activo %}<span class="tx-pil error">inactivo</span>{% endif %}
+					{% if p.onvo_price_id %}<span class="tx-pil ok" title="{{ p.onvo_price_id }}">precio en ONVO</span>{% else %}<span class="tx-pil aviso">sin precio en ONVO</span>{% endif %}</h2>
+				<form class="saas-form-plan row g-3 mb-3" autocomplete="off">
+					<div class="col-md-3"><label class="form-label" for="pn-{{ p.id }}">Nombre</label>
+						<input id="pn-{{ p.id }}" name="nombre" class="form-control" maxlength="60" value="{{ p.nombre }}" required></div>
+					<div class="col-md-5"><label class="form-label" for="pd-{{ p.id }}">Descripción</label>
+						<input id="pd-{{ p.id }}" name="descripcion" class="form-control" maxlength="255" value="{{ p.descripcion or '' }}"></div>
+					<div class="col-md-2"><label class="form-label" for="pp-{{ p.id }}">Precio mensual ({{ p.moneda }}, IVA {{ 'incl.' if p.precio_incluye_iva else 'no incl.' }})</label>
+						<input id="pp-{{ p.id }}" name="precio_mensual" type="number" min="0" step="0.01" class="form-control" value="{{ p.precio_mensual }}" required></div>
+					<div class="col-md-2"><label class="form-label" for="po-{{ p.id }}">Orden</label>
+						<input id="po-{{ p.id }}" name="orden" type="number" min="0" max="9999" class="form-control" value="{{ p.orden }}" required></div>
+					<div class="col-12 d-flex flex-wrap gap-4 align-items-center">
+						<div class="form-check form-switch m-0"><input class="form-check-input" type="checkbox" role="switch" name="visible" id="pv-{{ p.id }}" {{ 'checked' if p.visible }}>
+							<label class="form-check-label" for="pv-{{ p.id }}">Visible en /planes</label></div>
+						<div class="form-check form-switch m-0"><input class="form-check-input" type="checkbox" role="switch" name="activo" id="pa-{{ p.id }}" {{ 'checked' if p.activo }}>
+							<label class="form-check-label" for="pa-{{ p.id }}">Activo</label></div>
+						<button type="submit" class="btn btn-primary ms-auto">Guardar plan</button>
+					</div>
+				</form>
+
+				<h2>Límites</h2>
+				<p class="saas-ayuda">Vacío = ilimitado. Al guardar se re-sincronizan las KAPPs que usan este plan.</p>
+				<form class="saas-form-limites row g-3 mb-3" autocomplete="off">
+					{% for clave in claves_limite %}
+					{% set valor = limites.get(p.id, {}).get(clave) %}
+					<div class="col-6 col-md-3">
+						{% if clave in claves_booleanas %}
+						<div class="form-check form-switch mt-4"><input class="form-check-input" type="checkbox" role="switch" name="{{ clave }}" id="pl-{{ p.id }}-{{ clave }}"
+							{{ 'checked' if valor is none or valor > 0 }}>
+							<label class="form-check-label" for="pl-{{ p.id }}-{{ clave }}">{{ nombres_limite[clave] }}</label></div>
+						{% else %}
+						<label class="form-label" for="pl-{{ p.id }}-{{ clave }}">{{ nombres_limite[clave] }}</label>
+						<input type="number" min="0" name="{{ clave }}" id="pl-{{ p.id }}-{{ clave }}" class="form-control" placeholder="Ilimitado"
+							value="{{ '' if valor is none else valor }}">
+						{% endif %}
+					</div>
+					{% endfor %}
+					<div class="col-12 text-end"><button type="submit" class="btn btn-primary">Guardar límites</button></div>
+				</form>
+
+				<h2>Add-ons permitidos</h2>
+				<form class="saas-form-plan-addons d-flex flex-wrap gap-4 align-items-center" autocomplete="off">
+					{% for a in addons %}
+					<div class="form-check"><input class="form-check-input" type="checkbox" value="{{ a.id }}" id="pa-{{ p.id }}-{{ a.id }}"
+						{{ 'checked' if a.id in plan_addons.get(p.id, []) }}>
+						<label class="form-check-label" for="pa-{{ p.id }}-{{ a.id }}">{{ a.nombre }}</label></div>
+					{% endfor %}
+					<button type="submit" class="btn btn-primary ms-auto">Guardar add-ons</button>
+				</form>
+			</section>
+			{% endfor %}
+		</div>
+
+		<!-- ADD-ONS -->
+		<div class="tab-pane fade" id="panel-addons" role="tabpanel" aria-labelledby="tab-addons">
+			<div class="table-responsive">
+				<table class="tx-tabla">
+					<thead><tr><th>Código</th><th>Nombre</th><th>Modifica</th><th>Incremento</th><th>Precio mensual</th><th>Activo</th><th></th></tr></thead>
+					<tbody>
+						{% for a in addons %}
+						<tr class="saas-addon" data-addon-id="{{ a.id }}">
+							<td><span class="tx-pil tema">{{ a.codigo }}</span></td>
+							<td><input class="form-control form-control-sm" name="nombre" maxlength="60" value="{{ a.nombre }}" aria-label="Nombre de {{ a.codigo }}"></td>
+							<td>{{ nombres_limite.get(a.clave, a.clave) }}</td>
+							<td><input class="form-control form-control-sm" type="number" min="0" max="1000" name="incremento" value="{{ a.incremento }}" aria-label="Incremento de {{ a.codigo }}"></td>
+							<td><input class="form-control form-control-sm" type="number" min="0" step="0.01" name="precio_mensual" value="{{ a.precio_mensual }}" aria-label="Precio de {{ a.codigo }}"></td>
+							<td><div class="form-check form-switch m-0"><input class="form-check-input" type="checkbox" role="switch" name="activo" {{ 'checked' if a.activo }} aria-label="Activo {{ a.codigo }}"></div></td>
+							<td class="acciones"><button type="button" class="btn btn-primary btn-sm saas-guardar-addon">Guardar</button></td>
+						</tr>
+						{% endfor %}
+					</tbody>
+				</table>
+			</div>
+		</div>
+
+		<!-- SUSCRIPCIONES -->
+		<div class="tab-pane fade" id="panel-suscripciones" role="tabpanel" aria-labelledby="tab-suscripciones">
+			<section class="tx-panel mb-3">
+				<h2>Asignar plan a una KAPP (cortesía)</h2>
+				<form id="saas-form-asignar" class="row g-3 align-items-end" autocomplete="off">
+					<div class="col-md-5"><label class="form-label" for="as-kapp">KAPP</label>
+						<select id="as-kapp" class="form-select" required>
+							<option value="">Seleccione…</option>
+							<optgroup label="Legado (sin plan)">
+								{% for k in kapps_legado %}<option value="{{ k.id }}">{{ k.name }} [{{ k.clave }}]</option>{% endfor %}
+							</optgroup>
+							<optgroup label="Con plan">
+								{% for s in suscripciones %}<option value="{{ s.kapp_id }}">{{ s.negocio }} [{{ s.clave }}]</option>{% endfor %}
+							</optgroup>
+						</select></div>
+					<div class="col-md-4"><label class="form-label" for="as-plan">Plan</label>
+						<select id="as-plan" class="form-select" required>
+							{% for p in planes %}<option value="{{ p.codigo }}">{{ p.nombre }}</option>{% endfor %}
+						</select></div>
+					<div class="col-md-3 text-end"><button type="submit" class="btn btn-primary">Asignar plan</button></div>
+				</form>
+			</section>
+
+			<div class="d-flex flex-wrap gap-3 align-items-center mb-2">
+				<label for="sus-filtro" class="form-label m-0">Estado</label>
+				<select id="sus-filtro" class="form-select w-auto">
+					<option value="">Todos</option>
+					{% for e in estados %}<option value="{{ e }}">{{ e }}</option>{% endfor %}
+				</select>
+			</div>
+			<div class="table-responsive">
+				<table class="tx-tabla" id="sus-tabla">
+					<thead><tr><th>KAPP</th><th>Plan</th><th>Estado</th><th>Periodo fin</th><th>Gracia hasta</th><th>Add-ons</th><th></th></tr></thead>
+					<tbody>
+						{% for s in suscripciones %}
+						<tr class="saas-susc {{ 'saas-morosa' if s.estado == 'morosa' }}" data-estado="{{ s.estado }}" data-kapp-id="{{ s.kapp_id }}">
+							<td><b>{{ s.negocio }}</b> <small>[{{ s.clave }}]</small></td>
+							<td>{{ s.plan }}</td>
+							<td><span class="tx-pil {{ 'error' if s.estado in ('morosa','degradada') else ('aviso' if s.estado in ('pendiente_pago','cancelada_fin_periodo') else 'ok') }}">{{ s.estado }}</span></td>
+							<td>{{ s.periodo_fin or '—' }}</td>
+							<td>{{ s.gracia_hasta or '—' }}</td>
+							<td>
+								{% for a in addons_susc.get(s.id, []) %}
+								<span class="tx-pil tema">{{ a.nombre }} ×{{ a.cantidad }}{% if a.origen == 'admin' %}
+									<button type="button" class="saas-quitar-addon" data-addon-id="{{ a.addon_id }}" aria-label="Quitar {{ a.nombre }}">&times;</button>{% endif %}</span>
+								{% endfor %}
+								<span class="saas-agregar-addon">
+									<select class="form-select form-select-sm d-inline-block w-auto" aria-label="Add-on para {{ s.negocio }}">
+										{% for a in addons %}<option value="{{ a.id }}">{{ a.nombre }}</option>{% endfor %}
+									</select>
+									<button type="button" class="btn btn-secondary btn-sm saas-asignar-addon">Asignar</button>
+								</span>
+							</td>
+							<td class="acciones">
+								<button type="button" class="btn btn-secondary btn-sm saas-gracia">Extender gracia</button>
+								<button type="button" class="btn btn-secondary btn-sm saas-legado">Pasar a Legado</button>
+							</td>
+						</tr>
+						{% else %}
+						<tr><td colspan="7" class="saas-ayuda">Ninguna KAPP tiene plan todavía; todas son Legado.</td></tr>
+						{% endfor %}
+					</tbody>
+				</table>
+			</div>
+		</div>
+
+		<!-- COBROS -->
+		<div class="tab-pane fade" id="panel-cobros" role="tabpanel" aria-labelledby="tab-cobros">
+			<div class="table-responsive">
+				<table class="tx-tabla">
+					<thead><tr><th>Fecha</th><th>KAPP</th><th>Correo de factura</th><th>Tipo</th><th class="num">Monto</th><th>ID ONVO</th></tr></thead>
+					<tbody>
+						{% for c in cobros %}
+						{% if loop.first or cobros[loop.index0 - 1].mes != c.mes %}
+						<tr class="saas-mes"><td colspan="6"><b>{{ c.mes }}</b></td></tr>
+						{% endif %}
+						<tr class="{{ 'saas-alerta' if c.alerta }}">
+							<td>{{ c.fecha }}</td>
+							<td><b>{{ c.negocio or '—' }}</b> <small>{{ '[' ~ c.clave ~ ']' if c.clave }}</small></td>
+							<td>{{ c.correo_factura or '—' }}</td>
+							<td>{{ c.tipo }}{% if c.alerta %} <span class="tx-pil error" title="Cobro de una suscripción cancelada o degradada: reembolso manual">reembolso manual</span>{% endif %}</td>
+							<td class="num">{{ '{:,.2f}'.format(c.monto) }} {{ c.moneda }}</td>
+							<td><code>{{ c.onvo_id }}</code></td>
+						</tr>
+						{% else %}
+						<tr><td colspan="6" class="saas-ayuda">Todavía no hay cobros registrados.</td></tr>
+						{% endfor %}
+					</tbody>
+				</table>
+			</div>
+		</div>
+
+		<!-- PARÁMETROS -->
+		<div class="tab-pane fade" id="panel-parametros" role="tabpanel" aria-labelledby="tab-parametros">
+			<section class="tx-panel">
+				<h2>Parámetros globales</h2>
+				<form id="saas-form-gracia" class="row g-3 align-items-end" autocomplete="off">
+					<div class="col-md-4"><label class="form-label" for="dias-gracia">Días de gracia tras un pago fallido</label>
+						<input id="dias-gracia" type="number" min="0" max="365" class="form-control" value="{{ dias_gracia }}" required></div>
+					<div class="col-md-2"><button type="submit" class="btn btn-primary">Guardar</button></div>
+				</form>
+				<hr>
+				<p class="m-0"><b>SAAS_REGISTRO_ACTIVO</b>: se configura en el .env de TX (0 = registro apagado; /planes y /registro responden 404).</p>
+			</section>
+		</div>
+	</div>
+</div>
+<script src="{{ url_for('static', filename='saas.js') }}"></script>
+{% endblock %}
