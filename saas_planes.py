@@ -200,28 +200,46 @@ def pasar_a_legado(cur, kapp_id):
     cur.execute("delete from kapps_db.saas_suscripciones where id=%s", [sus["id"]])
 
 
+def registrar_cobro_alerta(cur, pago, onvo_id, monto=None):
+    """Dinero que ONVO (o admin) recibió y que no se pudo aplicar al plan: queda en saas_cobros con alerta=1 para reembolso manual
+    (spec §8.1). Idempotente por onvo_id."""
+    cur.execute("""insert into kapps_db.saas_cobros (kapp_id, suscripcion_id, onvo_id, monto, moneda, fecha, tipo, alerta)
+                   values (%s,%s,%s,%s,%s,now(),'renovacion',1)
+                   on duplicate key update kapp_id=values(kapp_id), suscripcion_id=values(suscripcion_id), alerta=1""",
+                [pago["kapp_id"], pago["suscripcion_id"], str(onvo_id)[:80], pago["monto"] if monto is None else monto, pago["moneda"]])
+
+
 def confirmar_pago_prepago(cur, pago_id, actor):
     """Confirma un pago prepago pendiente (lo usan el webhook/verificación de ONVO y la aprobación manual de admin). Idempotente: solo actúa
     si el pago está `pendiente` (devuelve False si no). Con la suscripción y el pago bloqueados: aplica el plan del pago como `activa`,
     extiende periodo_fin `meses` desde max(ahora, periodo_fin) (hora de la BD, igual que el resto de periodo_fin), quita la gracia, registra
-    el cobro en saas_cobros (onvo_id = id del intent o `sinpe-<pago_id>`; tipo inicial en el primero, renovacion después) y marca `pagado`."""
+    el cobro en saas_cobros (onvo_id = id del intent o `sinpe-<pago_id>`; tipo inicial en el primero, renovacion después) y marca `pagado`.
+    La suscripción queda como prepago: se borra el id de una suscripción con tarjeta ya terminada (si no, la tarea diaria no la vencería).
+    Si hay una suscripción con tarjeta VIVA (activa, pendiente_pago o morosa) no se extiende nada (nunca se pagan los dos métodos en el mismo
+    periodo): el pago pasa a `rechazado` y el cobro queda como alerta para reembolso manual; devuelve False."""
     cur.execute("select * from kapps_db.saas_pagos_prepago where id=%s for update", [pago_id])
     pago = cur.fetchone()
     if not pago or pago["estado"] != "pendiente":
         return False
-    cur.execute("select id from kapps_db.saas_suscripciones where id=%s for update", [pago["suscripcion_id"]])
+    cur.execute("select id, estado, onvo_subscription_id from kapps_db.saas_suscripciones where id=%s for update", [pago["suscripcion_id"]])
     sus = cur.fetchone()
     cur.execute("select codigo from kapps_db.saas_planes where id=%s", [pago["plan_id"]])
     plan = cur.fetchone()
     if not sus or not plan:
         raise ValueError("Pago prepago sin suscripción o plan")
+    cobro = pago["onvo_payment_intent_id"] or "sinpe-%d" % pago_id
+    if sus["onvo_subscription_id"] and sus["estado"] in ("activa", "pendiente_pago", "morosa"):
+        registrar_cobro_alerta(cur, pago, cobro)
+        cur.execute("""update kapps_db.saas_pagos_prepago set estado='rechazado', resuelto=now(), resuelto_por=%s,
+                              motivo_rechazo='Pago recibido con una suscripción con tarjeta viva: reembolso manual' where id=%s""",
+                    [str(actor)[:80], pago_id])
+        return False
     cur.execute("select count(*) n from kapps_db.saas_pagos_prepago where suscripcion_id=%s and estado='pagado'", [sus["id"]])
     tipo = "renovacion" if cur.fetchone()["n"] else "inicial"
     aplicar_plan(cur, pago["kapp_id"], plan["codigo"], "activa")
-    cur.execute("""update kapps_db.saas_suscripciones set gracia_hasta=null,
+    cur.execute("""update kapps_db.saas_suscripciones set gracia_hasta=null, onvo_subscription_id=null, pro_pendiente_desde=null,
                           periodo_fin=date_add(greatest(now(), coalesce(periodo_fin, now())), interval %s month) where id=%s""",
                 [int(pago["meses"]), sus["id"]])
-    cobro = pago["onvo_payment_intent_id"] or "sinpe-%d" % pago_id
     cur.execute("""insert into kapps_db.saas_cobros (kapp_id, suscripcion_id, onvo_id, monto, moneda, fecha, tipo, alerta)
                    values (%s,%s,%s,%s,%s,now(),%s,0)
                    on duplicate key update kapp_id=values(kapp_id), suscripcion_id=values(suscripcion_id)""",
