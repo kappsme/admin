@@ -182,7 +182,7 @@ def aplicar_plan(cur, kapp_id, codigo, estado="activa"):
 
 
 def pasar_a_legado(cur, kapp_id):
-    """Restaura los valores previos al plan y borra la suscripción (y sus add-ons)."""
+    """Restaura los valores previos al plan (y reactiva los usuarios que la degradación desactivó) y borra la suscripción y sus add-ons."""
     cur.execute("select id, valores_previos from kapps_db.saas_suscripciones where kapp_id=%s", [kapp_id])
     sus = cur.fetchone()
     if not sus:
@@ -192,6 +192,10 @@ def pasar_a_legado(cur, kapp_id):
         cur.execute("update kapps_db.kapps set licencias=%s where id=%s", [previos.get("licencias"), kapp_id])
         _escribir_param(cur, kapp_id, "LICENCIAS", previos.get("LICENCIAS"))
         _escribir_param(cur, kapp_id, "CAJA", previos.get("CAJA"))
+    ids = [int(i) for i in previos.get("usuarios_desactivados") or []]
+    if ids:  # los que la degradación dejó inactivos vuelven a estarlo solo si siguen inactivos (a los que el admin cambió no se les toca)
+        cur.execute("update kapps_db.accounts set estado=1 where kapp_id=%s and estado=0 and id in (" + ",".join(["%s"] * len(ids)) + ")",
+                    [kapp_id] + ids)
     cur.execute("delete from kapps_db.saas_suscripcion_addons where suscripcion_id=%s", [sus["id"]])
     cur.execute("delete from kapps_db.saas_suscripciones where id=%s", [sus["id"]])
 
