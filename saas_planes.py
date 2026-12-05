@@ -4,6 +4,8 @@ Este archivo no importa nada del proyecto (se copia byte a byte a admin/saas_pla
 Todas las funciones reciben un cursor dictionary=True. Una KAPP sin fila en saas_suscripciones es Legado:
 límites None y todo permitido, es decir, el comportamiento de siempre."""
 import json
+from datetime import datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 SIN_LIMITE = 999  # valor que se escribe en los parámetros existentes cuando el límite del plan es ilimitado
 
@@ -139,6 +141,18 @@ def pasar_a_legado(cur, kapp_id):
         _escribir_param(cur, kapp_id, "CAJA", previos.get("CAJA"))
     cur.execute("delete from kapps_db.saas_suscripcion_addons where suscripcion_id=%s", [sus["id"]])
     cur.execute("delete from kapps_db.saas_suscripciones where id=%s", [sus["id"]])
+
+
+def citas_del_dia(cur, kapp_id, fecha_local, tz, excluir_cita=0):
+    """Citas de la KAPP cuyo inicio (guardado en UTC) cae en fecha_local según la zona tz (texto IANA), sin contar las canceladas
+    (solo cancelar libera cupo; ausente y completada siguen contando). excluir_cita: id de una cita a ignorar (al reprogramarla).
+    Usa la tabla brb_citas del esquema del módulo."""
+    zona = ZoneInfo(tz)
+    ini = datetime.combine(fecha_local, time(), tzinfo=zona).astimezone(timezone.utc).replace(tzinfo=None)
+    fin = datetime.combine(fecha_local + timedelta(days=1), time(), tzinfo=zona).astimezone(timezone.utc).replace(tzinfo=None)
+    cur.execute("""select count(*) n from brb_citas where kapp_id=%s and inicio_utc>=%s and inicio_utc<%s
+                      and estado<>'cancelada' and id<>%s""", [kapp_id, ini, fin, excluir_cita or 0])
+    return cur.fetchone()["n"]
 
 
 def mensaje_limite(plan_nombre, n, cosa):
