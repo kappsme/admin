@@ -8,6 +8,12 @@ from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 SIN_LIMITE = 999  # valor que se escribe en los parámetros existentes cuando el límite del plan es ilimitado
+TABLA_INEXISTENTE = 1146  # errno de MySQL/MariaDB «Table doesn't exist»
+
+
+def tabla_inexistente(error):
+    """El error es de una tabla que no existe (el SQL del SaaS todavía no se corrió en este ambiente)."""
+    return getattr(error, "errno", None) == TABLA_INEXISTENTE
 
 
 def _modulo_barberia(cur):
@@ -52,10 +58,17 @@ def _escribir_param(cur, kapp_id, categoria, valor):
 
 
 def plan_de(cur, kapp_id):
-    """Suscripción de la KAPP con los datos de su plan, o None si es Legado."""
-    cur.execute("""select s.id suscripcion_id, s.plan_id, p.codigo, p.nombre, s.estado, s.periodo_fin, s.gracia_hasta
-                     from kapps_db.saas_suscripciones s join kapps_db.saas_planes p on p.id = s.plan_id
-                    where s.kapp_id=%s""", [kapp_id])
+    """Suscripción de la KAPP con los datos de su plan, o None si es Legado.
+    Si las tablas del SaaS no existen (el código se desplegó antes que el SQL) también devuelve None: todas las KAPPs se comportan como
+    Legado en vez de fallar. Es la puerta de todo el motor (limites, plan_limite, plan_permite, barberos_excedentes, sincronizar_kapp)."""
+    try:
+        cur.execute("""select s.id suscripcion_id, s.plan_id, p.codigo, p.nombre, s.estado, s.periodo_fin, s.gracia_hasta
+                         from kapps_db.saas_suscripciones s join kapps_db.saas_planes p on p.id = s.plan_id
+                        where s.kapp_id=%s""", [kapp_id])
+    except Exception as e:
+        if tabla_inexistente(e):
+            return None
+        raise
     return cur.fetchone()
 
 
@@ -216,7 +229,9 @@ def confirmar_pago_prepago(cur, pago_id, actor):
     el cobro en saas_cobros (onvo_id = id del intent o `sinpe-<pago_id>`; tipo inicial en el primero, renovacion después) y marca `pagado`.
     La suscripción queda como prepago: se borra el id de una suscripción con tarjeta ya terminada (si no, la tarea diaria no la vencería).
     Si hay una suscripción con tarjeta VIVA (activa, pendiente_pago o morosa) no se extiende nada (nunca se pagan los dos métodos en el mismo
-    periodo): el pago pasa a `rechazado` y el cobro queda como alerta para reembolso manual; devuelve False."""
+    periodo): el pago pasa a `rechazado` y el cobro queda como alerta para reembolso manual; devuelve False.
+    Lo mismo si la suscripción del pago ya no existe (admin pasó la KAPP a Legado, o le asignó después otro plan con otra suscripción) o el
+    plan ya no existe: nunca lanza por eso, para que el webhook y la reconciliación no lo reintenten para siempre."""
     cur.execute("select * from kapps_db.saas_pagos_prepago where id=%s for update", [pago_id])
     pago = cur.fetchone()
     if not pago or pago["estado"] != "pendiente":
@@ -225,14 +240,17 @@ def confirmar_pago_prepago(cur, pago_id, actor):
     sus = cur.fetchone()
     cur.execute("select codigo from kapps_db.saas_planes where id=%s", [pago["plan_id"]])
     plan = cur.fetchone()
-    if not sus or not plan:
-        raise ValueError("Pago prepago sin suscripción o plan")
     cobro = pago["onvo_payment_intent_id"] or "sinpe-%d" % pago_id
-    if sus["onvo_subscription_id"] and sus["estado"] in ("activa", "pendiente_pago", "morosa"):
+    if not sus or not plan:
+        motivo = "Pago recibido sin suscripción vigente (la KAPP cambió de plan o pasó a Legado): reembolso manual"
+    elif sus["onvo_subscription_id"] and sus["estado"] in ("activa", "pendiente_pago", "morosa"):
+        motivo = "Pago recibido con una suscripción con tarjeta viva: reembolso manual"
+    else:
+        motivo = None
+    if motivo:
         registrar_cobro_alerta(cur, pago, cobro)
         cur.execute("""update kapps_db.saas_pagos_prepago set estado='rechazado', resuelto=now(), resuelto_por=%s,
-                              motivo_rechazo='Pago recibido con una suscripción con tarjeta viva: reembolso manual' where id=%s""",
-                    [str(actor)[:80], pago_id])
+                              motivo_rechazo=%s where id=%s""", [str(actor)[:80], motivo, pago_id])
         return False
     cur.execute("select count(*) n from kapps_db.saas_pagos_prepago where suscripcion_id=%s and estado='pagado'", [sus["id"]])
     tipo = "renovacion" if cur.fetchone()["n"] else "inicial"
