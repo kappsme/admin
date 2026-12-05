@@ -103,6 +103,59 @@ def sincronizar_kapp(cur, kapp_id):
     _escribir_param(cur, kapp_id, "LICENCIAS", SIN_LIMITE if sucursales is None else sucursales)
     caja = lim.get("caja")
     _escribir_param(cur, kapp_id, "CAJA", "1" if (caja is None or caja > 0) else "0")
+    _ajustar_usuarios(cur, kapp_id, usuarios)
+
+
+def _ajustar_usuarios(cur, kapp_id, limite):
+    """Usuarios activos (estado=1) dentro del límite. Si sobran, desactiva (estado=0) los más recientes, nunca el nivel 1, y guarda
+    sus ids en valores_previos.usuarios_desactivados. Si el límite vuelve a permitirlo, reactiva esos ids en orden (los más antiguos
+    primero) hasta llenar el límite. Nunca borra nada. limite None = ilimitado."""
+    cur.execute("select id, valores_previos from kapps_db.saas_suscripciones where kapp_id=%s for update", [kapp_id])
+    sus = cur.fetchone()
+    if not sus:
+        return
+    try:
+        previos = json.loads(sus["valores_previos"]) if sus["valores_previos"] else {}
+    except ValueError:
+        previos = {}
+    guardados = [int(i) for i in previos.get("usuarios_desactivados", [])]
+    cur.execute("select id, nivel from kapps_db.accounts where kapp_id=%s and estado=1 order by id", [kapp_id])
+    activos = cur.fetchall()
+    cambio = False
+    if limite is not None and len(activos) > limite:
+        for u in reversed(activos):  # los más recientes primero
+            if len(activos) <= limite:
+                break
+            if int(u["nivel"]) == 1:
+                continue
+            cur.execute("update kapps_db.accounts set estado=0 where id=%s and kapp_id=%s", [u["id"], kapp_id])
+            activos.remove(u)
+            guardados.append(u["id"])
+            cambio = True
+    elif guardados:
+        restantes = []
+        for uid in sorted(set(guardados)):
+            if limite is not None and len(activos) >= limite:
+                restantes.append(uid)
+                continue
+            cur.execute("update kapps_db.accounts set estado=1 where id=%s and kapp_id=%s and estado=0", [uid, kapp_id])
+            if cur.rowcount:
+                activos.append({"id": uid})
+        guardados = restantes
+        cambio = True
+    if cambio:
+        previos["usuarios_desactivados"] = sorted(set(guardados))
+        cur.execute("update kapps_db.saas_suscripciones set valores_previos=%s where id=%s", [json.dumps(previos), sus["id"]])
+
+
+def barberos_excedentes(cur, kapp_id):
+    """Ids de los barberos activos que no caben en el límite del plan (no reciben citas nuevas). Se conservan los más antiguos
+    (menor id) y no se escribe nada en la BD. Legado o sin límite: conjunto vacío."""
+    limite = plan_limite(cur, kapp_id, "barberos")
+    if limite is None:
+        return set()
+    cur.execute("select id from brb_barberos where kapp_id=%s and activo=1 order by id", [kapp_id])
+    return {f["id"] for f in cur.fetchall()[limite:]}
 
 
 def aplicar_plan(cur, kapp_id, codigo, estado="activa"):
