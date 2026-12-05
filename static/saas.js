@@ -1,4 +1,4 @@
-// Pantalla «Planes SaaS»: cada formulario o botón envía su acción a /crud_saas (saas_accion 1 a 11).
+// Pantalla «Planes SaaS»: cada formulario o botón envía su acción a /crud_saas (saas_accion 5 a 11 y el catálogo por versiones, 12 a 27; las acciones 1 a 4 del editor anterior ya no se usan).
 (function () {
   var root = document.getElementById('saas-root');
   if (!root) return;
@@ -30,50 +30,38 @@
 
   function valor(form, nombre) { return form.elements[nombre].value; }
 
-  // 1: plan
-  root.querySelectorAll('.saas-form-plan').forEach(function (form) {
+  // Catálogo por versiones (12 a 27). Formularios: data-accion + campos con name (lim_* = límites, casillas = 0/1); se recarga al guardar.
+  root.querySelectorAll('.saas-f').forEach(function (form) {
     form.addEventListener('submit', function (e) {
       e.preventDefault();
-      enviar({
-        saas_accion: '1', plan_id: form.closest('.saas-plan').dataset.planId,
-        nombre: valor(form, 'nombre'), descripcion: valor(form, 'descripcion'), precio_mensual: valor(form, 'precio_mensual'),
-        orden: valor(form, 'orden'), visible: form.elements.visible.checked ? 1 : 0, activo: form.elements.activo.checked ? 1 : 0
-      }, 'Plan guardado');
-    });
-  });
-
-  // 2: límites (vacío = ilimitado; los interruptores van como 0/1)
-  root.querySelectorAll('.saas-form-limites').forEach(function (form) {
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
-      var limites = {};
+      var payload = { saas_accion: form.dataset.accion }, limites = {}, hayLimites = false;
       Array.prototype.forEach.call(form.elements, function (el) {
         if (!el.name) return;
-        limites[el.name] = el.type === 'checkbox' ? (el.checked ? 1 : 0) : el.value;
+        var v = el.type === 'checkbox' ? (el.checked ? 1 : 0) : el.value;
+        if (el.name.indexOf('lim_') === 0) { limites[el.name.slice(4)] = v; hayLimites = true; } else payload[el.name] = v;
       });
-      enviar({ saas_accion: '2', plan_id: form.closest('.saas-plan').dataset.planId, limites: limites }, 'Límites guardados y KAPPs sincronizadas');
+      if (hayLimites) payload.limites = limites;
+      enviar(payload, form.dataset.ok).then(function (ok) { if (ok) recargar(); });
     });
   });
 
-  // 3: add-on
-  root.querySelectorAll('.saas-guardar-addon').forEach(function (btn) {
+  // Botones del catálogo: «Publicar» pide confirmación con el resumen; las demás acciones (Editar, Quitar, Retirar) van directo o con su aviso
+  function accionBoton(btn, exito, antes) {
+    var payload = JSON.parse(btn.dataset.campos);
+    payload.saas_accion = btn.dataset.accion;
+    function ir() { enviar(payload, exito).then(function (ok) { if (ok) recargar(); }); }
+    if (antes) ui.confirm(antes.texto, { titulo: antes.titulo, ok: antes.ok }).then(function (si) { if (si) ir(); }); else ir();
+  }
+  root.querySelectorAll('.saas-publicar').forEach(function (btn) {
     btn.addEventListener('click', function () {
-      var fila = btn.closest('tr');
-      function campo(n) { return fila.querySelector('[name="' + n + '"]'); }
-      enviar({
-        saas_accion: '3', addon_id: fila.dataset.addonId, nombre: campo('nombre').value,
-        precio_mensual: campo('precio_mensual').value, incremento: campo('incremento').value, activo: campo('activo').checked ? 1 : 0
-      }, 'Add-on guardado');
+      accionBoton(btn, 'Publicado', { texto: btn.dataset.resumen, titulo: btn.dataset.titulo, ok: btn.dataset.ok || 'Publicar' });
     });
   });
-
-  // 4: add-ons permitidos por plan
-  root.querySelectorAll('.saas-form-plan-addons').forEach(function (form) {
-    form.addEventListener('submit', function (e) {
-      e.preventDefault();
-      var ids = Array.prototype.filter.call(form.querySelectorAll('input[type=checkbox]'), function (c) { return c.checked; })
-        .map(function (c) { return c.value; });
-      enviar({ saas_accion: '4', plan_id: form.closest('.saas-plan').dataset.planId, addon_ids: ids }, 'Add-ons del plan guardados');
+  root.querySelectorAll('.saas-accion').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var aviso = btn.dataset.confirmar;
+      accionBoton(btn, btn.dataset.accion === '12' || btn.dataset.accion === '16' ? 'Borrador creado' : 'Listo',
+        aviso ? { texto: aviso, titulo: btn.textContent.trim(), ok: btn.textContent.trim() } : null);
     });
   });
 

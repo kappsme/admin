@@ -48,3 +48,8 @@ def crear_precio(product_id, monto_centimos, moneda):
         "productId": product_id, "currency": moneda, "type": "recurring",
         "unitAmount": int(monto_centimos), "recurring": {"interval": "month", "intervalCount": 1},
     })["id"]
+
+
+def obtener_precio(price_id):
+    """GET /prices/{id}: lo usa Publicar para reutilizar un precio ya existente solo si su monto, moneda y recurrencia coinciden."""
+    return _api("GET", "/prices/%s" % price_id)

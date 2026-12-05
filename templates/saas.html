@@ -8,13 +8,13 @@
 	<div class="tx-pagina">
 		<div>
 			<h1>Planes SaaS</h1>
-			<p>Planes, add-ons, suscripciones y cobros del registro autoservicio.</p>
+			<p>Catálogo por versiones (borrador y publicar), suscripciones y cobros del registro autoservicio.</p>
 		</div>
 		<div class="tx-acciones"><a class="btn btn-secondary" href="{{ url_for('home') }}">Volver</a></div>
 	</div>
 
 	<ul class="nav nav-tabs mb-3" id="saas-tabs" role="tablist">
-		{% for id, titulo in [('planes','Planes'),('addons','Add-ons'),('suscripciones','Suscripciones'),('cobros','Cobros'),('pagos','Pagos por aprobar'),('parametros','Parámetros')] %}
+		{% for id, titulo in [('planes','Planes'),('paquetes','Paquetes'),('precios','Precios por plan'),('promociones','Promociones'),('terminos','Términos'),('suscripciones','Suscripciones'),('cobros','Cobros'),('pagos','Pagos por aprobar'),('parametros','Parámetros')] %}
 		<li class="nav-item" role="presentation">
 			<button class="nav-link {{ 'active' if loop.first }}" id="tab-{{ id }}" data-bs-toggle="tab" data-bs-target="#panel-{{ id }}" type="button"
 				role="tab" aria-controls="panel-{{ id }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ titulo }}</button>
@@ -24,85 +24,274 @@
 
 	<div class="tab-content">
 
-		<!-- PLANES -->
+		<!-- PLANES (versiones) -->
 		<div class="tab-pane fade show active" id="panel-planes" role="tabpanel" aria-labelledby="tab-planes">
+			<p class="saas-ayuda">Cada plan tiene versiones. Una versión nace en borrador y no rige hasta «Publicar»; lo publicado no se edita (use «Editar» para crear un borrador nuevo). Al publicar, la versión publicada anterior pasa a retirada: quienes la tienen la conservan.</p>
 			{% for p in planes %}
 			<section class="tx-panel saas-plan" data-plan-id="{{ p.id }}">
 				<h2>{{ p.nombre }} <span class="tx-pil tema">{{ p.codigo }}</span>
 					{% if not p.activo %}<span class="tx-pil error">inactivo</span>{% endif %}
-					{% if p.onvo_price_id %}<span class="tx-pil ok" title="{{ p.onvo_price_id }}">precio en ONVO</span>{% else %}<span class="tx-pil aviso">sin precio en ONVO</span>{% endif %}</h2>
-				<form class="saas-form-plan row g-3 mb-3" autocomplete="off">
-					<div class="col-md-3"><label class="form-label" for="pn-{{ p.id }}">Nombre</label>
-						<input id="pn-{{ p.id }}" name="nombre" class="form-control" maxlength="60" value="{{ p.nombre }}" required></div>
-					<div class="col-md-5"><label class="form-label" for="pd-{{ p.id }}">Descripción</label>
-						<input id="pd-{{ p.id }}" name="descripcion" class="form-control" maxlength="255" value="{{ p.descripcion or '' }}"></div>
-					<div class="col-md-2"><label class="form-label" for="pp-{{ p.id }}">Precio mensual ({{ p.moneda }}, IVA {{ 'incl.' if p.precio_incluye_iva else 'no incl.' }})</label>
-						<input id="pp-{{ p.id }}" name="precio_mensual" type="number" min="0" step="0.01" class="form-control" value="{{ p.precio_mensual }}" required></div>
-					<div class="col-md-2"><label class="form-label" for="po-{{ p.id }}">Orden</label>
+					{% if not p.visible %}<span class="tx-pil aviso">oculto en /planes</span>{% endif %}</h2>
+				<form class="saas-f row g-3 mb-3 align-items-center" data-accion="15" data-ok="Plan guardado" autocomplete="off">
+					<input type="hidden" name="plan_id" value="{{ p.id }}">
+					<div class="col-6 col-md-2"><label class="form-label" for="po-{{ p.id }}">Orden</label>
 						<input id="po-{{ p.id }}" name="orden" type="number" min="0" max="9999" class="form-control" value="{{ p.orden }}" required></div>
-					<div class="col-12 d-flex flex-wrap gap-4 align-items-center">
-						<div class="form-check form-switch m-0"><input class="form-check-input" type="checkbox" role="switch" name="visible" id="pv-{{ p.id }}" {{ 'checked' if p.visible }}>
-							<label class="form-check-label" for="pv-{{ p.id }}">Visible en /planes</label></div>
-						<div class="form-check form-switch m-0"><input class="form-check-input" type="checkbox" role="switch" name="activo" id="pa-{{ p.id }}" {{ 'checked' if p.activo }}>
-							<label class="form-check-label" for="pa-{{ p.id }}">Activo</label></div>
-						<button type="submit" class="btn btn-primary ms-auto">Guardar plan</button>
-					</div>
+					<div class="col-6 col-md-3"><div class="form-check form-switch m-0 mt-4"><input class="form-check-input" type="checkbox" role="switch" name="visible" id="pv-{{ p.id }}" {{ 'checked' if p.visible }}>
+						<label class="form-check-label" for="pv-{{ p.id }}">Visible en /planes</label></div></div>
+					<div class="col-6 col-md-3"><div class="form-check form-switch m-0 mt-4"><input class="form-check-input" type="checkbox" role="switch" name="activo" id="pa-{{ p.id }}" {{ 'checked' if p.activo }}>
+						<label class="form-check-label" for="pa-{{ p.id }}">Activo</label></div></div>
+					<div class="col-6 col-md-4 text-end"><button type="submit" class="btn btn-secondary">Guardar visibilidad</button></div>
 				</form>
-				<p class="saas-ayuda">Precio en ONVO: {{ p.onvo_price_id or 'sin configurar' }}. Al guardar un precio mayor que 0 que cambió se crea un precio nuevo en ONVO; quienes ya están suscritos conservan el anterior.</p>
 
-				<h2>Límites</h2>
-				<p class="saas-ayuda">Vacío = ilimitado. Al guardar se re-sincronizan las KAPPs que usan este plan.</p>
-				<form class="saas-form-limites row g-3 mb-3" autocomplete="off">
-					{% for clave in claves_limite %}
-					{% set valor = limites.get(p.id, {}).get(clave) %}
-					<div class="col-6 col-md-3">
-						{% if clave in claves_booleanas %}
-						<div class="form-check form-switch mt-4"><input class="form-check-input" type="checkbox" role="switch" name="{{ clave }}" id="pl-{{ p.id }}-{{ clave }}"
-							{{ 'checked' if valor is none or valor > 0 }}>
-							<label class="form-check-label" for="pl-{{ p.id }}-{{ clave }}">{{ nombres_limite[clave] }}</label></div>
-						{% else %}
-						<label class="form-label" for="pl-{{ p.id }}-{{ clave }}">{{ nombres_limite[clave] }}</label>
-						<input type="number" min="0" name="{{ clave }}" id="pl-{{ p.id }}-{{ clave }}" class="form-control" placeholder="Ilimitado"
-							value="{{ '' if valor is none else valor }}">
+				{% set vs = versiones_plan.get(p.id, []) %}
+				<div class="table-responsive">
+					<table class="tx-tabla">
+						<thead><tr><th>Versión</th><th>Estado</th><th class="num">Precio mensual (IVA incl.)</th><th class="num">WhatsApp incluidos</th><th>Límites</th><th class="num">Clientes</th><th>Precio ONVO</th><th></th></tr></thead>
+						<tbody>
+						{% for v in vs %}
+						<tr>
+							<td><b>{{ v.codigo }}</b></td>
+							<td><span class="tx-pil {{ 'ok' if v.estado == 'publicada' else ('aviso' if v.estado == 'borrador' else 'tema') }}">{{ v.estado }}</span>
+								{% if v.publicado_txt %}<br><small>{{ v.publicado_txt }}</small>{% endif %}</td>
+							<td class="num">{{ '{:,.2f}'.format(v.precio_mensual) }}</td>
+							<td class="num">{{ v.wa_incluidos }}</td>
+							<td><small>{% for clave in claves_limite %}{{ nombres_limite[clave] }}: {% set val = v.limites.get(clave) %}{% if clave in claves_booleanas %}{{ 'sí' if val is none or val > 0 else 'no' }}{% else %}{{ 'ilimitado' if val is none else val }}{% endif %}{{ '; ' if not loop.last }}{% endfor %}</small></td>
+							<td class="num">{{ v.clientes }}</td>
+							<td>{% if v.onvo_price_id %}<code>{{ v.onvo_price_id }}</code>{% else %}—{% endif %}</td>
+							<td class="acciones">
+								{% if v.estado == 'borrador' %}
+								<button type="button" class="btn btn-primary btn-sm saas-publicar" data-accion="14" data-campos='{{ {"version_id": v.id}|tojson }}' data-titulo="Publicar {{ v.codigo }}" data-ok="Publicar"
+									data-resumen="Se publica {{ v.codigo }}: {{ '{:,.2f}'.format(v.precio_mensual) }} {{ p.moneda }} al mes (IVA incluido), {{ v.wa_incluidos }} mensajes de WhatsApp incluidos.{{ ' Se crea su precio en ONVO.' if v.precio_mensual > 0 else ' Es gratuita: no lleva precio en ONVO.' }} La versión publicada anterior pasa a retirada. Desde ese momento rige para los clientes y ya no se podrá editar.">Publicar</button>
+								{% else %}
+								<button type="button" class="btn btn-secondary btn-sm saas-accion" data-accion="12" data-campos='{{ {"plan_id": p.id, "version_id": v.id}|tojson }}'>Editar</button>
+								{% endif %}
+							</td>
+						</tr>
+						{% if v.estado == 'borrador' %}
+						<tr><td colspan="8">
+							<details><summary>Editar borrador {{ v.codigo }}</summary>
+							<form class="saas-f row g-3 mt-1" data-accion="13" data-ok="Borrador guardado" autocomplete="off">
+								<input type="hidden" name="version_id" value="{{ v.id }}">
+								<div class="col-6 col-md-3"><label class="form-label" for="vp-{{ v.id }}">Precio mensual ({{ p.moneda }}, IVA incl.)</label>
+									<input id="vp-{{ v.id }}" name="precio_mensual" type="number" min="0" step="0.01" class="form-control" value="{{ v.precio_mensual }}" required></div>
+								<div class="col-6 col-md-3"><label class="form-label" for="vw-{{ v.id }}">WhatsApp incluidos por mes</label>
+									<input id="vw-{{ v.id }}" name="wa_incluidos" type="number" min="0" class="form-control" value="{{ v.wa_incluidos }}" required></div>
+								<div class="col-12"><small class="saas-ayuda">Límites: vacío = ilimitado.</small></div>
+								{% for clave in claves_limite %}
+								{% set valor = v.limites.get(clave) %}
+								<div class="col-6 col-md-3">
+									{% if clave in claves_booleanas %}
+									<div class="form-check form-switch mt-4"><input class="form-check-input" type="checkbox" role="switch" name="lim_{{ clave }}" id="vl-{{ v.id }}-{{ clave }}" {{ 'checked' if valor is none or valor > 0 }}>
+										<label class="form-check-label" for="vl-{{ v.id }}-{{ clave }}">{{ nombres_limite[clave] }}</label></div>
+									{% else %}
+									<label class="form-label" for="vl-{{ v.id }}-{{ clave }}">{{ nombres_limite[clave] }}</label>
+									<input type="number" min="0" name="lim_{{ clave }}" id="vl-{{ v.id }}-{{ clave }}" class="form-control" placeholder="Ilimitado" value="{{ '' if valor is none else valor }}">
+									{% endif %}
+								</div>
+								{% endfor %}
+								<div class="col-12 text-end"><button type="submit" class="btn btn-primary">Guardar borrador</button></div>
+							</form></details>
+						</td></tr>
 						{% endif %}
-					</div>
-					{% endfor %}
-					<div class="col-12 text-end"><button type="submit" class="btn btn-primary">Guardar límites</button></div>
-				</form>
-
-				<h2>Add-ons permitidos</h2>
-				<form class="saas-form-plan-addons d-flex flex-wrap gap-4 align-items-center" autocomplete="off">
-					{% for a in addons %}
-					<div class="form-check"><input class="form-check-input" type="checkbox" value="{{ a.id }}" id="pa-{{ p.id }}-{{ a.id }}"
-						{{ 'checked' if a.id in plan_addons.get(p.id, []) }}>
-						<label class="form-check-label" for="pa-{{ p.id }}-{{ a.id }}">{{ a.nombre }}</label></div>
-					{% endfor %}
-					<button type="submit" class="btn btn-primary ms-auto">Guardar add-ons</button>
-				</form>
+						{% else %}
+						<tr><td colspan="8" class="saas-ayuda">Este plan no tiene versiones.</td></tr>
+						{% endfor %}
+						</tbody>
+					</table>
+				</div>
 			</section>
 			{% endfor %}
 		</div>
 
-		<!-- ADD-ONS -->
-		<div class="tab-pane fade" id="panel-addons" role="tabpanel" aria-labelledby="tab-addons">
+		<!-- PAQUETES -->
+		<div class="tab-pane fade" id="panel-paquetes" role="tabpanel" aria-labelledby="tab-paquetes">
+			<p class="saas-ayuda">Un paquete es de un solo pago. Su contenido no se edita una vez publicado: solo se activa o desactiva y se ajustan sus fechas de venta; para cambiar mensajes o vigencia cree una versión nueva. El precio por plan se define en «Precios por plan».</p>
 			<div class="table-responsive">
 				<table class="tx-tabla">
-					<thead><tr><th>Código</th><th>Nombre</th><th>Modifica</th><th>Incremento</th><th>Precio mensual</th><th>Activo</th><th></th></tr></thead>
+					<thead><tr><th>Versión</th><th>Estado</th><th>Descriptor</th><th class="num">Mensajes</th><th class="num">Vigencia (días)</th><th>Venta</th><th></th></tr></thead>
 					<tbody>
-						{% for a in addons %}
-						<tr class="saas-addon" data-addon-id="{{ a.id }}">
-							<td><span class="tx-pil tema">{{ a.codigo }}</span></td>
-							<td><input class="form-control form-control-sm" name="nombre" maxlength="60" value="{{ a.nombre }}" aria-label="Nombre de {{ a.codigo }}"></td>
-							<td>{{ nombres_limite.get(a.clave, a.clave) }}</td>
-							<td><input class="form-control form-control-sm" type="number" min="0" max="1000" name="incremento" value="{{ a.incremento }}" aria-label="Incremento de {{ a.codigo }}"></td>
-							<td><input class="form-control form-control-sm" type="number" min="0" step="0.01" name="precio_mensual" value="{{ a.precio_mensual }}" aria-label="Precio de {{ a.codigo }}"></td>
-							<td><div class="form-check form-switch m-0"><input class="form-check-input" type="checkbox" role="switch" name="activo" {{ 'checked' if a.activo }} aria-label="Activo {{ a.codigo }}"></div></td>
-							<td class="acciones"><button type="button" class="btn btn-primary btn-sm saas-guardar-addon">Guardar</button></td>
-						</tr>
-						{% endfor %}
+					{% for q in paquetes_version %}
+					<tr>
+						<td><b>{{ q.codigo }}</b></td>
+						<td><span class="tx-pil {{ 'ok' if q.estado == 'publicada' else ('aviso' if q.estado == 'borrador' else 'tema') }}">{{ q.estado }}</span>
+							{% if not q.activo or not q.paquete_activo %}<span class="tx-pil error">desactivado</span>{% endif %}</td>
+						<td>{{ q.descriptor }}</td>
+						<td class="num">{{ q.mensajes }}</td>
+						<td class="num">{{ q.vigencia_dias }}</td>
+						<td><small>{{ q.desde_txt.replace('T', ' ') if q.desde_txt else 'sin inicio' }} → {{ q.hasta_txt.replace('T', ' ') if q.hasta_txt else 'sin fin' }}</small></td>
+						<td class="acciones">
+							{% if q.estado == 'borrador' %}
+							<button type="button" class="btn btn-primary btn-sm saas-publicar" data-accion="18" data-campos='{{ {"version_id": q.id}|tojson }}' data-titulo="Publicar {{ q.codigo }}" data-ok="Publicar"
+								data-resumen="Se publica {{ q.codigo }}: {{ q.mensajes }} mensajes con vigencia de {{ q.vigencia_dias }} días. No crea nada en ONVO. La versión publicada anterior de este paquete pasa a retirada y ya no se podrá editar.">Publicar</button>
+							{% elif q.estado == 'publicada' %}
+							<button type="button" class="btn btn-secondary btn-sm saas-accion" data-accion="16" data-campos='{{ {"paquete_id": q.paquete_id}|tojson }}'>Editar</button>
+							{% endif %}
+						</td>
+					</tr>
+					{% if q.estado == 'borrador' %}
+					<tr><td colspan="7"><details><summary>Editar borrador {{ q.codigo }}</summary>
+						<form class="saas-f row g-3 mt-1" data-accion="17" data-ok="Borrador guardado" autocomplete="off">
+							<input type="hidden" name="version_id" value="{{ q.id }}">
+							<div class="col-md-6"><label class="form-label" for="qd-{{ q.id }}">Descriptor</label><input id="qd-{{ q.id }}" name="descriptor" class="form-control" maxlength="255" value="{{ q.descriptor }}" required></div>
+							<div class="col-6 col-md-3"><label class="form-label" for="qm-{{ q.id }}">Mensajes</label><input id="qm-{{ q.id }}" name="mensajes" type="number" min="1" class="form-control" value="{{ q.mensajes }}" required></div>
+							<div class="col-6 col-md-3"><label class="form-label" for="qv-{{ q.id }}">Vigencia (días)</label><input id="qv-{{ q.id }}" name="vigencia_dias" type="number" min="1" class="form-control" value="{{ q.vigencia_dias }}" required></div>
+							<div class="col-md-4"><label class="form-label" for="qs-{{ q.id }}">Inicio de venta</label><input id="qs-{{ q.id }}" name="venta_desde" type="datetime-local" class="form-control" value="{{ q.desde_txt or '' }}"></div>
+							<div class="col-md-4"><label class="form-label" for="qe-{{ q.id }}">Fin de venta</label><input id="qe-{{ q.id }}" name="venta_hasta" type="datetime-local" class="form-control" value="{{ q.hasta_txt or '' }}"></div>
+							<div class="col-md-4 text-end align-self-end"><button type="submit" class="btn btn-primary">Guardar borrador</button></div>
+						</form></details></td></tr>
+					{% elif q.estado == 'publicada' %}
+					<tr><td colspan="7"><details><summary>Activar, desactivar y fechas de venta de {{ q.codigo }}</summary>
+						<form class="saas-f row g-3 mt-1" data-accion="19" data-ok="Venta actualizada" autocomplete="off">
+							<input type="hidden" name="version_id" value="{{ q.id }}">
+							<div class="col-md-3"><div class="form-check form-switch mt-4"><input class="form-check-input" type="checkbox" role="switch" name="activo" id="qa-{{ q.id }}" {{ 'checked' if q.activo }}>
+								<label class="form-check-label" for="qa-{{ q.id }}">A la venta</label></div></div>
+							<div class="col-md-3"><label class="form-label" for="qvs-{{ q.id }}">Inicio de venta</label><input id="qvs-{{ q.id }}" name="venta_desde" type="datetime-local" class="form-control" value="{{ q.desde_txt or '' }}"></div>
+							<div class="col-md-3"><label class="form-label" for="qve-{{ q.id }}">Fin de venta</label><input id="qve-{{ q.id }}" name="venta_hasta" type="datetime-local" class="form-control" value="{{ q.hasta_txt or '' }}"></div>
+							<div class="col-md-3 text-end align-self-end"><button type="submit" class="btn btn-secondary">Guardar venta</button></div>
+						</form></details></td></tr>
+					{% endif %}
+					{% else %}
+					<tr><td colspan="7" class="saas-ayuda">Todavía no hay paquetes.</td></tr>
+					{% endfor %}
 					</tbody>
 				</table>
 			</div>
+			<section class="tx-panel">
+				<h2>Paquete nuevo</h2>
+				<form class="saas-f row g-3 align-items-end" data-accion="16" data-ok="Paquete creado en borrador" autocomplete="off">
+					<div class="col-6 col-md-2"><label class="form-label" for="pn-codigo">Código</label><input id="pn-codigo" name="codigo" class="form-control" maxlength="14" placeholder="WA600" required></div>
+					<div class="col-md-5"><label class="form-label" for="pn-desc">Descriptor</label><input id="pn-desc" name="descriptor" class="form-control" maxlength="255" required></div>
+					<div class="col-6 col-md-2"><label class="form-label" for="pn-msj">Mensajes</label><input id="pn-msj" name="mensajes" type="number" min="1" class="form-control" required></div>
+					<div class="col-6 col-md-2"><label class="form-label" for="pn-vig">Vigencia (días)</label><input id="pn-vig" name="vigencia_dias" type="number" min="1" class="form-control" value="30" required></div>
+					<div class="col-md-1 text-end"><button type="submit" class="btn btn-primary">Crear</button></div>
+				</form>
+			</section>
+		</div>
+
+		<!-- PRECIOS POR PLAN (matriz) -->
+		<div class="tab-pane fade" id="panel-precios" role="tabpanel" aria-labelledby="tab-precios">
+			<p class="saas-ayuda">Precio de cada paquete según el plan (colones, IVA incluido). Sin precio publicado, ese plan no puede comprar el paquete. Un precio publicado no se edita: cambiarlo crea un borrador que reemplaza al vigente al publicarlo.</p>
+			<div class="table-responsive">
+				<table class="tx-tabla" id="matriz">
+					<thead><tr><th>Paquete</th>{% for v in plan_versiones_vendibles %}<th>{{ v.codigo }} <span class="tx-pil {{ 'ok' if v.estado == 'publicada' else 'aviso' }}">{{ v.estado }}</span></th>{% endfor %}</tr></thead>
+					<tbody>
+					{% for q in paquetes_vendibles %}
+					<tr>
+						<td><b>{{ q.codigo }}</b><br><small>{{ q.mensajes }} mensajes · {{ q.estado }}</small></td>
+						{% for v in plan_versiones_vendibles %}
+						{% set c = celdas.get(q.id ~ '_' ~ v.id, {}) %}
+						<td>
+							{% if c.get('publicada') %}<div>Publicado: <b>{{ '{:,.0f}'.format(c.publicada.precio) }}</b>
+								<button type="button" class="btn btn-link btn-sm saas-accion" data-accion="22" data-campos='{{ {"precio_id": c.publicada.id}|tojson }}' data-confirmar="Este plan dejará de poder comprar {{ q.codigo }}.">Quitar</button></div>{% endif %}
+							<form class="saas-f d-flex gap-1" data-accion="20" data-ok="Precio guardado en borrador" autocomplete="off">
+								<input type="hidden" name="paquete_version_id" value="{{ q.id }}"><input type="hidden" name="plan_version_id" value="{{ v.id }}">
+								{% if c.get('borrador') %}<input type="hidden" name="precio_id" value="{{ c.borrador.id }}">{% endif %}
+								<input name="precio" type="number" min="0" step="0.01" class="form-control form-control-sm" style="min-width:5.5rem" placeholder="Precio" aria-label="Precio de {{ q.codigo }} en {{ v.codigo }}"
+									value="{{ c.borrador.precio if c.get('borrador') else '' }}" required>
+								<button type="submit" class="btn btn-secondary btn-sm">Guardar</button>
+							</form>
+							{% if c.get('borrador') %}<div class="mt-1"><span class="tx-pil aviso">borrador</span>
+								<button type="button" class="btn btn-primary btn-sm saas-publicar" data-accion="21" data-campos='{{ {"precio_id": c.borrador.id}|tojson }}' data-titulo="Publicar precio" data-ok="Publicar"
+									data-resumen="Se publica el precio de {{ q.codigo }} para {{ v.codigo }}: {{ '{:,.2f}'.format(c.borrador.precio) }} ₡ (IVA incluido). {{ 'Reemplaza al precio publicado actual.' if c.get('publicada') else '' }} Ya no se podrá editar.">Publicar</button>
+								<button type="button" class="btn btn-link btn-sm saas-accion" data-accion="22" data-campos='{{ {"precio_id": c.borrador.id}|tojson }}'>Descartar</button></div>{% endif %}
+						</td>
+						{% endfor %}
+					</tr>
+					{% else %}
+					<tr><td class="saas-ayuda">Cree primero un paquete.</td></tr>
+					{% endfor %}
+					</tbody>
+				</table>
+			</div>
+		</div>
+
+		<!-- PROMOCIONES -->
+		<div class="tab-pane fade" id="panel-promociones" role="tabpanel" aria-labelledby="tab-promociones">
+			<p class="saas-ayuda">El descuento solo aplica si la promoción está publicada y dentro de su ventana al contratar. Para planes, dura N meses desde el primer pago con promoción; al publicar se crea en ONVO el precio con descuento.</p>
+			{% macro form_promo(r) %}
+			<form class="saas-f row g-3 mt-1" data-accion="23" data-ok="Promoción guardada" autocomplete="off">
+				{% if r %}<input type="hidden" name="promo_id" value="{{ r.id }}">{% endif %}
+				{% set k = r.id if r else 'n' %}
+				<div class="col-md-4"><label class="form-label" for="rn-{{ k }}">Nombre visible</label><input id="rn-{{ k }}" name="nombre" class="form-control" maxlength="80" value="{{ r.nombre if r else '' }}" required></div>
+				<div class="col-6 col-md-2"><label class="form-label" for="ra-{{ k }}">Aplica a</label>
+					<select id="ra-{{ k }}" name="aplica" class="form-select"><option value="plan" {{ 'selected' if r and r.aplica == 'plan' }}>Plan</option><option value="paquete" {{ 'selected' if r and r.aplica == 'paquete' }}>Paquete</option></select></div>
+				<div class="col-6 col-md-3"><label class="form-label" for="rp-{{ k }}">Versión de plan</label>
+					<select id="rp-{{ k }}" name="plan_version_id" class="form-select">{% for v in plan_versiones_vendibles %}<option value="{{ v.id }}" {{ 'selected' if r and r.plan_version_id == v.id }}>{{ v.codigo }}</option>{% endfor %}</select></div>
+				<div class="col-6 col-md-3"><label class="form-label" for="rq-{{ k }}">Paquete (si aplica a paquete)</label>
+					<select id="rq-{{ k }}" name="paquete_version_id" class="form-select"><option value="">—</option>{% for q in paquetes_vendibles %}<option value="{{ q.id }}" {{ 'selected' if r and r.paquete_version_id == q.id }}>{{ q.codigo }}</option>{% endfor %}</select></div>
+				<div class="col-6 col-md-2"><label class="form-label" for="rt-{{ k }}">Descuento</label>
+					<select id="rt-{{ k }}" name="tipo" class="form-select"><option value="porcentaje" {{ 'selected' if r and r.tipo == 'porcentaje' }}>Porcentaje</option><option value="monto" {{ 'selected' if r and r.tipo == 'monto' }}>Monto fijo</option></select></div>
+				<div class="col-6 col-md-2"><label class="form-label" for="rv-{{ k }}">Valor</label><input id="rv-{{ k }}" name="valor" type="number" min="0" step="0.01" class="form-control" value="{{ r.valor if r else '' }}" required></div>
+				<div class="col-6 col-md-2"><label class="form-label" for="rm-{{ k }}">Meses (planes)</label><input id="rm-{{ k }}" name="meses" type="number" min="1" class="form-control" value="{{ r.meses if r and r.meses else '' }}"></div>
+				<div class="col-6 col-md-3"><label class="form-label" for="rd-{{ k }}">Desde</label><input id="rd-{{ k }}" name="desde" type="datetime-local" class="form-control" value="{{ r.desde_txt if r else '' }}" required></div>
+				<div class="col-6 col-md-3"><label class="form-label" for="rh-{{ k }}">Hasta</label><input id="rh-{{ k }}" name="hasta" type="datetime-local" class="form-control" value="{{ r.hasta_txt if r else '' }}" required></div>
+				<div class="col-12 text-end"><button type="submit" class="btn btn-primary">{{ 'Guardar borrador' if r else 'Crear promoción' }}</button></div>
+			</form>
+			{% endmacro %}
+			<div class="table-responsive">
+				<table class="tx-tabla">
+					<thead><tr><th>Promoción</th><th>Estado</th><th>Aplica a</th><th>Descuento</th><th>Ventana</th><th>Precio ONVO promo</th><th></th></tr></thead>
+					<tbody>
+					{% for r in promociones %}
+					<tr>
+						<td><b>{{ r.nombre }}</b></td>
+						<td><span class="tx-pil {{ 'ok' if r.estado == 'publicada' else ('aviso' if r.estado == 'borrador' else 'tema') }}">{{ r.estado }}</span></td>
+						<td>{{ r.plan_version }}{{ ' · ' ~ r.paquete_version if r.paquete_version }}{{ ' · ' ~ r.meses ~ ' meses' if r.meses }}</td>
+						<td>{{ ('%g %%' % r.valor) if r.tipo == 'porcentaje' else ('%s fijo' % '{:,.2f}'.format(r.valor)) }}</td>
+						<td><small>{{ r.desde_txt.replace('T', ' ') }} → {{ r.hasta_txt.replace('T', ' ') }}</small></td>
+						<td>{% if r.onvo_price_id_promo %}<code>{{ r.onvo_price_id_promo }}</code>{% else %}—{% endif %}</td>
+						<td class="acciones">
+							{% if r.estado == 'borrador' %}
+							<button type="button" class="btn btn-primary btn-sm saas-publicar" data-accion="24" data-campos='{{ {"promo_id": r.id}|tojson }}' data-titulo="Publicar promoción" data-ok="Publicar"
+								data-resumen="Se publica «{{ r.nombre }}» ({{ r.plan_version }}{{ ' · ' ~ r.paquete_version if r.paquete_version }}): {{ ('%g %%' % r.valor) if r.tipo == 'porcentaje' else ('%s de descuento' % '{:,.2f}'.format(r.valor)) }}, del {{ r.desde_txt.replace('T', ' ') }} al {{ r.hasta_txt.replace('T', ' ') }}.{{ ' Se crea en ONVO el precio con descuento (' ~ r.meses ~ ' meses).' if r.aplica == 'plan' else '' }} Ya no se podrá editar.">Publicar</button>
+							{% elif r.estado == 'publicada' %}
+							<button type="button" class="btn btn-secondary btn-sm saas-accion" data-accion="25" data-campos='{{ {"promo_id": r.id}|tojson }}' data-confirmar="La promoción dejará de aplicarse a nuevas contrataciones.">Retirar</button>
+							{% endif %}
+						</td>
+					</tr>
+					{% if r.estado == 'borrador' %}<tr><td colspan="7"><details><summary>Editar borrador</summary>{{ form_promo(r) }}</details></td></tr>{% endif %}
+					{% else %}
+					<tr><td colspan="7" class="saas-ayuda">Todavía no hay promociones.</td></tr>
+					{% endfor %}
+					</tbody>
+				</table>
+			</div>
+			<section class="tx-panel"><h2>Promoción nueva</h2>{{ form_promo(none) }}</section>
+		</div>
+
+		<!-- TÉRMINOS -->
+		<div class="tab-pane fade" id="panel-terminos" role="tabpanel" aria-labelledby="tab-terminos">
+			<p class="saas-ayuda">Solo una versión está publicada a la vez; al publicar una nueva, la anterior pasa a retirada. Las aceptaciones ya registradas conservan la versión que aceptaron.</p>
+			{% for t in terminos %}
+			<section class="tx-panel">
+				<h2>Términos {{ t.version }} <span class="tx-pil {{ 'ok' if t.estado == 'publicada' else ('aviso' if t.estado == 'borrador' else 'tema') }}">{{ t.estado }}</span>
+					{% if t.publicado_txt %}<small>{{ t.publicado_txt }}</small>{% endif %}</h2>
+				{% if t.estado == 'borrador' %}
+				<form class="saas-f" data-accion="26" data-ok="Borrador guardado" autocomplete="off">
+					<input type="hidden" name="terminos_id" value="{{ t.id }}">
+					<label class="form-label" for="tx-{{ t.id }}">Texto</label>
+					<textarea id="tx-{{ t.id }}" name="texto" class="form-control" rows="10" required>{{ t.texto }}</textarea>
+					<div class="text-end mt-2">
+						<button type="submit" class="btn btn-secondary">Guardar borrador</button>
+						<button type="button" class="btn btn-primary saas-publicar" data-accion="27" data-campos='{{ {"terminos_id": t.id}|tojson }}' data-titulo="Publicar términos {{ t.version }}" data-ok="Publicar"
+							data-resumen="Se publican los términos {{ t.version }} ({{ t.texto|length }} caracteres). Los términos publicados actuales pasan a retirada y los clientes aceptarán esta versión desde ahora. Ya no se podrá editar.">Publicar</button>
+					</div>
+				</form>
+				{% else %}
+				<details><summary>Ver texto</summary><pre style="white-space:pre-wrap">{{ t.texto }}</pre></details>
+				{% endif %}
+			</section>
+			{% endfor %}
+			{% if not terminos|selectattr('estado', 'equalto', 'borrador')|list %}
+			<section class="tx-panel">
+				<h2>Versión nueva</h2>
+				<form class="saas-f" data-accion="26" data-ok="Borrador creado" autocomplete="off">
+					<label class="form-label" for="tx-nuevo">Texto (parte del texto vigente)</label>
+					<textarea id="tx-nuevo" name="texto" class="form-control" rows="10" required>{% for t in terminos if t.estado == 'publicada' %}{{ t.texto }}{% endfor %}</textarea>
+					<div class="text-end mt-2"><button type="submit" class="btn btn-primary">Crear borrador</button></div>
+				</form>
+			</section>
+			{% endif %}
 		</div>
 
 		<!-- SUSCRIPCIONES -->
@@ -122,7 +311,7 @@
 						</select></div>
 					<div class="col-md-4"><label class="form-label" for="as-plan">Plan</label>
 						<select id="as-plan" class="form-select" required>
-							{% for p in planes %}<option value="{{ p.codigo }}">{{ p.nombre }}</option>{% endfor %}
+							{% for p in planes if versiones_plan.get(p.id, [])|selectattr('estado', 'equalto', 'publicada')|list %}<option value="{{ p.codigo }}">{{ p.nombre }}</option>{% endfor %}
 						</select></div>
 					<div class="col-md-3 text-end"><button type="submit" class="btn btn-primary">Asignar plan</button></div>
 				</form>
