@@ -10,7 +10,8 @@
       body: JSON.stringify(payload)
     }).then(function (r) { return r.json(); }).then(function (json) {
       if (json.result === 'success') {
-        ui.toast(exito || 'Guardado', 'ok');
+        // un aviso (p. ej. ONVO sin configurar) se muestra aunque el guardado haya salido bien
+        ui.toast((exito || 'Guardado') + (json.reason ? '. ' + json.reason : ''), json.reason ? 'error' : 'ok');
         return true;
       }
       ui.toast(json.reason || 'No se pudo guardar', 'error');

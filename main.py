@@ -12,6 +12,7 @@ import esquemas
 import json
 from decimal import Decimal, InvalidOperation
 import saas_planes
+import saas_onvo
 
 # ENV Variables
 load_dotenv()
@@ -1100,7 +1101,22 @@ def _saas_resincronizar_plan(cur, plan):
         saas_planes.sincronizar_kapp(cur, fila["kapp_id"])
 
 
+def _saas_producto_onvo(cur, plan):
+    """Producto de ONVO del plan: se crea una sola vez y su id queda en saas_parametros (onvo_product_<codigo>)."""
+    clave = "onvo_product_" + plan["codigo"]
+    cur.execute("select valor from kapps_db.saas_parametros where clave=%s", [clave])
+    fila = cur.fetchone()
+    if fila and fila["valor"]:
+        return fila["valor"]
+    producto = saas_onvo.crear_producto(plan["nombre"])
+    cur.execute("insert into kapps_db.saas_parametros (clave, valor) values (%s,%s) on duplicate key update valor=values(valor)", [clave, producto])
+    return producto
+
+
 def _saas_guardar_plan(cur, d):  # 1
+    """Guarda el plan. Si el precio es mayor que 0 y cambió (o aún no tiene precio en ONVO) y ONVO está configurado, crea el precio
+    recurrente mensual en céntimos y guarda su id: los suscriptores actuales conservan el precio anterior en ONVO.
+    Devuelve un aviso (texto) si no se pudo crear el precio, o None."""
     plan = _saas_plan(cur, d.get("plan_id"))
     nombre = str(d.get("nombre", "")).strip()
     descripcion = str(d.get("descripcion", "") or "").strip()
@@ -1108,9 +1124,26 @@ def _saas_guardar_plan(cur, d):  # 1
         raise SaasError("El nombre debe tener entre 1 y 60 caracteres")
     if len(descripcion) > 255:
         raise SaasError("La descripción admite hasta 255 caracteres")
-    cur.execute("update kapps_db.saas_planes set nombre=%s, descripcion=%s, precio_mensual=%s, visible=%s, activo=%s, orden=%s where id=%s",
-                [nombre, descripcion or None, _saas_decimal(d.get("precio_mensual"), "El precio"), _saas_bit(d.get("visible")),
+    precio = _saas_decimal(d.get("precio_mensual"), "El precio")
+    visible = _saas_bit(d.get("visible"))
+    cur.execute("select precio_mensual, moneda, onvo_price_id from kapps_db.saas_planes where id=%s for update", [plan["id"]])
+    actual = cur.fetchone()
+    price_id, aviso = actual["onvo_price_id"], None
+    if precio > 0 and (precio != actual["precio_mensual"] or not price_id):
+        if os.getenv("ONVO_SECRET_KEY"):
+            try:
+                producto = _saas_producto_onvo(cur, {"codigo": plan["codigo"], "nombre": nombre})
+                price_id = saas_onvo.crear_precio(producto, int((precio * 100).quantize(Decimal("1"))), actual["moneda"])
+            except saas_onvo.OnvoError as e:
+                raise SaasError("ONVO no aceptó crear el precio (código %s). No se guardó nada." % e.status)
+        else:
+            aviso = "Se guardó el precio, pero ONVO no está configurado (falta ONVO_SECRET_KEY): el plan sigue sin precio en ONVO."
+    if visible and precio > 0 and not price_id:
+        raise SaasError("No se puede mostrar un plan de pago sin precio en ONVO. Configure ONVO_SECRET_KEY y guarde de nuevo.")
+    cur.execute("update kapps_db.saas_planes set nombre=%s, descripcion=%s, precio_mensual=%s, onvo_price_id=%s, visible=%s, activo=%s, orden=%s where id=%s",
+                [nombre, descripcion or None, precio, price_id, visible,
                  _saas_bit(d.get("activo")), _saas_entero(d.get("orden"), "El orden", 9999), plan["id"]])
+    return aviso
 
 
 def _saas_guardar_limites(cur, d):  # 2
@@ -1266,9 +1299,9 @@ def crud_saas():
     mysqlConn = DBConn()
     cursor = mysqlConn.cursor(dictionary=True)
     try:
-        accion(cursor, datos)
+        aviso = accion(cursor, datos)
         mysqlConn.commit()
-        return {"result": "success", "reason": ""}
+        return {"result": "success", "reason": aviso or ""}
     except SaasError as e:
         mysqlConn.rollback()
         return {"result": "error", "reason": str(e)}

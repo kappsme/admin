@@ -48,6 +48,7 @@
 						<button type="submit" class="btn btn-primary ms-auto">Guardar plan</button>
 					</div>
 				</form>
+				<p class="saas-ayuda">Precio en ONVO: {{ p.onvo_price_id or 'sin configurar' }}. Al guardar un precio mayor que 0 que cambió se crea un precio nuevo en ONVO; quienes ya están suscritos conservan el anterior.</p>
 
 				<h2>Límites</h2>
 				<p class="saas-ayuda">Vacío = ilimitado. Al guardar se re-sincronizan las KAPPs que usan este plan.</p>
