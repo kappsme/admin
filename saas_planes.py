@@ -143,15 +143,17 @@ def pasar_a_legado(cur, kapp_id):
     cur.execute("delete from kapps_db.saas_suscripciones where id=%s", [sus["id"]])
 
 
-def citas_del_dia(cur, kapp_id, fecha_local, tz, excluir_cita=0):
+def citas_del_dia(cur, kapp_id, fecha_local, tz, excluir_cita=0, bloquear=False):
     """Citas de la KAPP cuyo inicio (guardado en UTC) cae en fecha_local según la zona tz (texto IANA), sin contar las canceladas
     (solo cancelar libera cupo; ausente y completada siguen contando). excluir_cita: id de una cita a ignorar (al reprogramarla).
-    Usa la tabla brb_citas del esquema del módulo."""
+    bloquear=True hace una lectura con bloqueo (FOR UPDATE): lee lo último confirmado aunque la transacción ya tenga su instantánea
+    (REPEATABLE READ); se usa al hacer cumplir el límite. Usa la tabla brb_citas del esquema del módulo."""
     zona = ZoneInfo(tz)
     ini = datetime.combine(fecha_local, time(), tzinfo=zona).astimezone(timezone.utc).replace(tzinfo=None)
     fin = datetime.combine(fecha_local + timedelta(days=1), time(), tzinfo=zona).astimezone(timezone.utc).replace(tzinfo=None)
     cur.execute("""select count(*) n from brb_citas where kapp_id=%s and inicio_utc>=%s and inicio_utc<%s
-                      and estado<>'cancelada' and id<>%s""", [kapp_id, ini, fin, excluir_cita or 0])
+                      and estado<>'cancelada' and id<>%s""" + (" for update" if bloquear else ""),
+                [kapp_id, ini, fin, excluir_cita or 0])
     return cur.fetchone()["n"]
 
 
