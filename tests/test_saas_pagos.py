@@ -37,10 +37,23 @@ def _restaurar_desde(con, cur, filas):
     con.commit()
 
 
+LOCK_CATALOGO = "kapps_tests_catalogo"  # compartido con las pruebas de tx: una sola suite a la vez toca el catálogo
+_conexion_lock = None
+
+
 def setUpModule():
-    """Las pruebas publican las versiones v1 (que en desarrollo son borradores del usuario) dentro de su transacción. Por si algo llegara a
-    confirmarse, o el proceso muriera a medias, antes de empezar se guarda una foto en un archivo; si ya hay una, una corrida anterior
-    murió: se restaura primero (nunca se toma un catálogo dañado como el original)."""
+    """Las pruebas publican las versiones v1 (que en desarrollo son borradores del usuario) dentro de su transacción. Primero se toma el
+    bloqueo con nombre de la BD (conexión propia abierta todo el módulo; muere con el proceso) para no cruzarse con otra suite. Por si
+    algo llegara a confirmarse, o el proceso muriera a medias, antes de empezar se guarda una foto en un archivo; si ya hay una, una
+    corrida anterior murió: se restaura primero (nunca se toma un catálogo dañado como el original)."""
+    global _conexion_lock
+    _conexion_lock = main.DBConn()
+    c = _conexion_lock.cursor()
+    c.execute("select get_lock(%s, 600)", [LOCK_CATALOGO])
+    if c.fetchone()[0] != 1:
+        _conexion_lock.close()
+        _conexion_lock = None
+        raise RuntimeError("No se pudo tomar el bloqueo %s en 600 s: otra suite está usando el catálogo" % LOCK_CATALOGO)
     con = main.DBConn()
     cur = con.cursor(dictionary=True)
     try:
@@ -56,14 +69,23 @@ def setUpModule():
 
 
 def tearDownModule():
-    if os.path.exists(SNAPSHOT):
-        con = main.DBConn()
-        try:
-            with open(SNAPSHOT, encoding="utf-8") as f:
-                _restaurar_desde(con, con.cursor(dictionary=True), json.load(f))
-        finally:
-            con.close()
-        os.remove(SNAPSHOT)
+    global _conexion_lock
+    try:
+        if os.path.exists(SNAPSHOT):
+            con = main.DBConn()
+            try:
+                with open(SNAPSHOT, encoding="utf-8") as f:
+                    _restaurar_desde(con, con.cursor(dictionary=True), json.load(f))
+            finally:
+                con.close()
+            os.remove(SNAPSHOT)
+    finally:
+        if _conexion_lock is not None:
+            c = _conexion_lock.cursor()
+            c.execute("select release_lock(%s)", [LOCK_CATALOGO])
+            c.fetchall()
+            _conexion_lock.close()
+            _conexion_lock = None
 
 
 def publicar_versiones(cur):
@@ -201,6 +223,17 @@ class TestPagosDirectos(unittest.TestCase):
         self.cur.execute("select alerta from kapps_db.saas_cobros where kapp_id=%s", [self.kapp])
         self.assertEqual([f["alerta"] for f in self.cur.fetchall()], [1])
         self.cur.execute("delete from kapps_db.saas_cobros where kapp_id=%s", [self.kapp])
+
+
+class TestBloqueoCatalogo(unittest.TestCase):
+    def test_el_modulo_tiene_el_bloqueo_del_catalogo(self):
+        con = main.DBConn()
+        try:
+            c = con.cursor()
+            c.execute("select get_lock(%s, 0)", [LOCK_CATALOGO])
+            self.assertEqual(c.fetchone()[0], 0)
+        finally:
+            con.close()
 
 
 class TestAccionesConCobroVivo(unittest.TestCase):
