@@ -1202,17 +1202,59 @@ def _saas_guardar_plan_addons(cur, d):  # 4
         cur.execute("insert into kapps_db.saas_plan_addons (plan_id, addon_id) values (%s,%s)", [plan["id"], i])
 
 
+SAAS_TARJETA_POR_CANCELAR = ("activa", "pendiente_pago", "morosa", "cancelada_fin_periodo")  # degradada: ONVO ya la canceló
+
+
+def _saas_soltar_cobros(cur, kapp_id):
+    """Antes de asignar un plan o pasar a Legado: nunca queda ONVO cobrando un plan que la KAPP ya no tiene (spec §8.1).
+    Con la suscripción bloqueada (FOR UPDATE):
+    - un pago prepago `pendiente` bloquea la acción (hay que aprobarlo/rechazarlo, o esperar a que el de ONVO se confirme o venza);
+    - un pago con tarjeta que se está creando en este momento (pendiente_pago sin id, marca de menos de 10 min) también;
+    - una suscripción con tarjeta todavía viva se cancela en ONVO (DELETE, 404 = ya cancelada) y se suelta su id. Si ONVO falla o no
+      está configurado, SaasError y no se cambia nada (crud_saas revierte)."""
+    cur.execute("""select id, estado, onvo_subscription_id, coalesce(pro_pendiente_desde > date_sub(now(), interval 10 minute), 0) en_curso
+                     from kapps_db.saas_suscripciones where kapp_id=%s for update""", [kapp_id])
+    sus = cur.fetchone()
+    if not sus:
+        return
+    cur.execute("select metodo from kapps_db.saas_pagos_prepago where kapp_id=%s and estado='pendiente' order by id limit 1", [kapp_id])
+    pendiente = cur.fetchone()
+    if pendiente and pendiente["metodo"] == "sinpe_directo":
+        raise SaasError("La KAPP tiene un pago por SINPE pendiente de aprobación. Apruébelo o recházelo en «Pagos por aprobar» antes de cambiar su plan")
+    if pendiente:
+        raise SaasError("La KAPP tiene un pago por SINPE en línea pendiente. Espere a que ONVO lo confirme o a que venza (48 horas) antes de cambiar su plan")
+    if sus["estado"] == "pendiente_pago" and not sus["onvo_subscription_id"] and sus["en_curso"]:
+        raise SaasError("La KAPP está contratando Pro con tarjeta en este momento. Intente de nuevo en unos minutos")
+    if not sus["onvo_subscription_id"]:
+        return
+    if sus["estado"] not in SAAS_TARJETA_POR_CANCELAR:
+        # degradada: ONVO ya la canceló. Solo se suelta el id viejo; si no, la reconciliación diaria la vería «cancelada» en ONVO y
+        # bajaría a Free el plan que admin acaba de asignar
+        cur.execute("update kapps_db.saas_suscripciones set onvo_subscription_id=null, pro_pendiente_desde=null where id=%s", [sus["id"]])
+        return
+    if not os.getenv("ONVO_SECRET_KEY"):
+        raise SaasError("La KAPP paga con tarjeta y ONVO no está configurado (falta ONVO_SECRET_KEY): no se puede cancelar su suscripción. No se cambió nada")
+    try:
+        saas_onvo.cancelar_suscripcion(sus["onvo_subscription_id"])
+    except saas_onvo.OnvoError as e:
+        if e.status != 404:
+            raise SaasError("ONVO no canceló la suscripción con tarjeta de la KAPP (código %s). No se cambió nada; intente de nuevo" % e.status)
+    cur.execute("update kapps_db.saas_suscripciones set onvo_subscription_id=null, pro_pendiente_desde=null where id=%s", [sus["id"]])
+
+
 def _saas_asignar_plan(cur, d):  # 5
     kapp_id = _saas_kapp(cur, d.get("kapp_id"))
     cur.execute("select codigo from kapps_db.saas_planes where codigo=%s", [str(d.get("codigo", ""))])
     if not cur.fetchone():
         raise SaasError("Plan inexistente")
+    _saas_soltar_cobros(cur, kapp_id)
     saas_planes.aplicar_plan(cur, kapp_id, str(d["codigo"]))
 
 
 def _saas_pasar_legado(cur, d):  # 6
     kapp_id = _saas_kapp(cur, d.get("kapp_id"))
     _saas_suscripcion(cur, kapp_id)
+    _saas_soltar_cobros(cur, kapp_id)
     saas_planes.pasar_a_legado(cur, kapp_id)
 
 
@@ -1286,7 +1328,9 @@ def _saas_pago_directo(cur, d):
 def _saas_aprobar_pago(cur, d):  # 10
     pago = _saas_pago_directo(cur, d)
     if not saas_planes.confirmar_pago_prepago(cur, pago["id"], str(d.get("_actor") or "admin")):  # idempotente; con tarjeta viva no extiende
-        error = SaasError("No se aprobó: la KAPP tiene una suscripción con tarjeta viva. El pago quedó rechazado y registrado para reembolso manual")
+        cur.execute("select motivo_rechazo from kapps_db.saas_pagos_prepago where id=%s", [pago["id"]])
+        motivo = (cur.fetchone() or {}).get("motivo_rechazo") or "no se pudo aplicar"
+        error = SaasError("No se aprobó (%s). El pago quedó rechazado y registrado para reembolso manual" % motivo)
         error.confirmar = True  # crud_saas confirma el rechazo y la alerta de saas_cobros
         raise error
     cur.execute("select periodo_fin from kapps_db.saas_suscripciones where id=%s", [pago["suscripcion_id"]])

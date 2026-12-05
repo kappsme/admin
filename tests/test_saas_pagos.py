@@ -19,6 +19,7 @@ import flask  # noqa: E402
 sys.argv = ["main.py"]
 flask.Flask.run = lambda *a, **k: None
 main = type("M", (), runpy.run_path(os.path.join(RAIZ, "main.py"), run_name="__main__"))
+import saas_onvo  # noqa: E402
 import saas_planes  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
@@ -132,6 +133,133 @@ class TestPagosDirectos(unittest.TestCase):
         self.assertEqual({f["clave"]: f["valor"] for f in self.cur.fetchall()}, {"sinpe_numero": "8888 0000", "sinpe_titular": "KAPPS SA"})
         with self.assertRaises(main.SaasError):
             main._saas_guardar_gracia(self.cur, {"dias_gracia_pago": "7", "sinpe_numero": "9" * 81})
+
+
+    def test_aprobar_pago_sin_suscripcion_deja_alerta_y_rechazo(self):
+        """El pago apunta a una suscripción que ya no existe (KAPP pasada a Legado): no hay 500, queda alerta para reembolso."""
+        pid = self.pago(1)
+        saas_planes.pasar_a_legado(self.cur, self.kapp)
+        with self.assertRaises(main.SaasError) as e:
+            main._saas_aprobar_pago(self.cur, {"pago_id": pid, "_actor": "tester"})
+        self.assertIn("reembolso manual", str(e.exception))
+        self.assertNotIn("tarjeta", str(e.exception))  # el motivo real, no el de la tarjeta viva
+        self.assertTrue(e.exception.confirmar)
+        self.assertEqual(self.estado(pid)["estado"], "rechazado")
+        self.cur.execute("select alerta from kapps_db.saas_cobros where kapp_id=%s", [self.kapp])
+        self.assertEqual([f["alerta"] for f in self.cur.fetchall()], [1])
+        self.cur.execute("delete from kapps_db.saas_cobros where kapp_id=%s", [self.kapp])
+
+
+class TestAccionesConCobroVivo(unittest.TestCase):
+    """Acciones 5 (asignar plan) y 6 (pasar a Legado) con una suscripción con tarjeta viva o un pago prepago pendiente (I1):
+    la tarjeta se cancela en ONVO antes de cambiar nada (si ONVO falla no se cambia nada) y un pago pendiente bloquea la acción."""
+    def setUp(self):
+        self.con = main.DBConn()
+        self.cur = self.con.cursor(dictionary=True)
+        self.kapp = random.randint(900000, 990000)
+        self.cur.execute("insert into kapps_db.kapps (id, name, owner, created_date, state, licencias) values (%s,'zzacciones','zzacciones',now(),'ACTIVE',1)", [self.kapp])
+        self.sus = saas_planes.aplicar_plan(self.cur, self.kapp, "pro")
+        self.llamadas, self.falla = [], None
+        self.clave = os.environ.get("ONVO_SECRET_KEY")
+        os.environ["ONVO_SECRET_KEY"] = "onvo_test_secret_key_zz"
+        self.api = mock.patch.object(saas_onvo, "_api", side_effect=self.falso)
+        self.api.start()
+
+    def tearDown(self):
+        self.api.stop()
+        if self.clave is None:
+            os.environ.pop("ONVO_SECRET_KEY", None)
+        else:
+            os.environ["ONVO_SECRET_KEY"] = self.clave
+        self.con.rollback()
+        self.cur.execute("delete from kapps_db.kapps where id=%s", [self.kapp])
+        self.con.commit()
+        self.con.close()
+
+    def falso(self, metodo, ruta, datos=None, idempotencia=None):
+        self.llamadas.append((metodo, ruta))
+        if self.falla:
+            raise self.falla
+        return {}
+
+    def tarjeta(self, estado="activa"):
+        self.cur.execute("update kapps_db.saas_suscripciones set estado=%s, onvo_subscription_id='sub_zzviva' where id=%s", [estado, self.sus])
+
+    def fila(self):
+        self.cur.execute("""select s.estado, s.onvo_subscription_id, p.codigo from kapps_db.saas_suscripciones s
+                              join kapps_db.saas_planes p on p.id=s.plan_id where s.kapp_id=%s""", [self.kapp])
+        return self.cur.fetchone()
+
+    def asignar(self, codigo="free"):
+        return main._saas_asignar_plan(self.cur, {"kapp_id": self.kapp, "codigo": codigo})
+
+    def legado(self):
+        return main._saas_pasar_legado(self.cur, {"kapp_id": self.kapp})
+
+    def test_asignar_con_tarjeta_viva_la_cancela_en_onvo(self):
+        for estado in ("activa", "pendiente_pago", "morosa", "cancelada_fin_periodo"):
+            self.tarjeta(estado)
+            self.llamadas.clear()
+            self.asignar("free")
+            self.assertEqual(self.llamadas, [("DELETE", "/subscriptions/sub_zzviva")], estado)
+            f = self.fila()
+            self.assertEqual((f["codigo"], f["estado"], f["onvo_subscription_id"]), ("free", "activa", None), estado)
+
+    def test_pasar_a_legado_con_tarjeta_viva_la_cancela_en_onvo(self):
+        self.tarjeta("activa")
+        self.legado()
+        self.assertEqual(self.llamadas, [("DELETE", "/subscriptions/sub_zzviva")])
+        self.assertIsNone(self.fila())
+
+    def test_si_onvo_falla_no_cambia_nada(self):
+        self.tarjeta("activa")
+        self.falla = saas_onvo.OnvoError(500, {})
+        for accion in (self.asignar, self.legado):
+            with self.assertRaises(main.SaasError) as e:
+                accion()
+            self.assertIn("ONVO", str(e.exception))
+            self.assertFalse(e.exception.confirmar)
+            f = self.fila()
+            self.assertEqual((f["codigo"], f["onvo_subscription_id"]), ("pro", "sub_zzviva"))
+
+    def test_ya_cancelada_en_onvo_404_sigue(self):
+        self.tarjeta("morosa")
+        self.falla = saas_onvo.OnvoError(404, {})
+        self.legado()
+        self.assertIsNone(self.fila())
+
+    def test_sin_llave_de_onvo_no_cambia_nada(self):
+        self.tarjeta("activa")
+        os.environ.pop("ONVO_SECRET_KEY", None)
+        with self.assertRaises(main.SaasError) as e:
+            self.asignar("free")
+        self.assertIn("ONVO_SECRET_KEY", str(e.exception))
+        self.assertEqual(self.llamadas, [])
+        self.assertEqual(self.fila()["codigo"], "pro")
+
+    def test_pago_prepago_pendiente_bloquea(self):
+        self.cur.execute("select id from kapps_db.saas_planes where codigo='pro'")
+        pro = self.cur.fetchone()["id"]
+        for metodo, texto in (("sinpe_directo", "Pagos por aprobar"), ("sinpe_onvo", "48 horas")):
+            self.cur.execute("""insert into kapps_db.saas_pagos_prepago (kapp_id, suscripcion_id, plan_id, metodo, meses, monto)
+                                values (%s,%s,%s,%s,1,15000)""", [self.kapp, self.sus, pro, metodo])
+            pid = self.cur.lastrowid
+            for accion in (self.asignar, self.legado):
+                with self.assertRaises(main.SaasError) as e:
+                    accion()
+                self.assertIn("pendiente", str(e.exception))
+                self.assertIn(texto, str(e.exception))
+                self.assertEqual(self.fila()["codigo"], "pro")
+            self.cur.execute("delete from kapps_db.saas_pagos_prepago where id=%s", [pid])
+        self.assertEqual(self.llamadas, [])
+
+    def test_sin_tarjeta_no_llama_a_onvo(self):
+        self.asignar("free")  # Pro de cortesía, sin tarjeta
+        self.cur.execute("update kapps_db.saas_suscripciones set estado='degradada', onvo_subscription_id='sub_zzvieja' where id=%s", [self.sus])
+        self.asignar("pro")  # degradada: ONVO ya la canceló al degradar; solo se suelta el id viejo
+        self.assertEqual(self.fila()["onvo_subscription_id"], None)
+        self.legado()
+        self.assertEqual(self.llamadas, [])
 
 
 if __name__ == "__main__":

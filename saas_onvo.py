@@ -1,4 +1,4 @@
-"""Cliente ONVO mínimo para admin (solo producto y precio). Duplica a propósito tx/saas/onvo.py: son apps separadas.
+"""Cliente ONVO mínimo para admin (producto, precio y cancelar una suscripción). Duplica a propósito tx/saas/onvo.py: son apps separadas.
 
 Ver el bloque de documentación confirmada en tx/saas/onvo.py. La llave se lee de ONVO_SECRET_KEY al llamar.
 """
@@ -31,6 +31,11 @@ def _api(metodo, ruta, datos=None, idempotencia=None):
     if not 200 <= r.status_code < 300:
         raise OnvoError(r.status_code, cuerpo)
     return cuerpo
+
+
+def cancelar_suscripcion(sub_id):
+    """Cancelación inmediata (DELETE /subscriptions/{id}, igual que tx/saas/onvo.py): la usan las acciones 5 y 6 de Planes SaaS."""
+    return _api("DELETE", "/subscriptions/%s" % sub_id)
 
 
 def crear_producto(nombre):
