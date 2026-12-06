@@ -1376,7 +1376,6 @@ def _saas_correo_guardar(cur, d):  # 32 Correo saliente de la plataforma. Contra
                     "on duplicate key update valor=values(valor)")
     if cambios:  # quién y cuándo, nunca los valores
         cur.execute("insert into kapps_db.saas_correo_auditoria (actor, campos) values (%s,%s)", [str(d.get("_actor") or "admin")[:80], ", ".join(cambios)])
-    saas_correo_config.invalidar()
 
 
 def _saas_correo_probar(cur, d):  # 33 Correo de prueba con lo que hay en el formulario (sin guardar). Falla con SaasError(error exacto, sin contraseña)
@@ -2035,7 +2034,7 @@ def saas():
     return render_template("saas.html", planes=planes, addons=addons, suscripciones=suscripciones, **catalogo,
                            addons_susc=addons_susc, kapps_legado=kapps_legado, cobros=cobros, dias_gracia=fila["valor"] if fila else "7",
                            sinpe_numero=sinpe.get("sinpe_numero", ""), sinpe_titular=sinpe.get("sinpe_titular", ""), pagos_pendientes=pagos_pendientes, reembolsos=reembolsos,
-                           correo=correo_filas, correo_auditoria=correo_auditoria, correo_llave=saas_correo_config.llave_disponible(),
+                           correo=correo_filas, correo_auditoria=correo_auditoria, correo_llave=saas_correo_config.llave_disponible(), correo_error=saas_correo_config.configuracion(forzar=True)["error"],
                            correo_comando=saas_correo_config.COMANDO_LLAVE)
 
 
@@ -2054,6 +2053,7 @@ def crud_saas():
         cursor.execute("SET session time_zone = '-6:00'")  # igual que saas(): las fechas se escriben en hora de Costa Rica
         aviso = accion(cursor, datos)
         mysqlConn.commit()
+        saas_correo_config.invalidar()  # después del commit: una lectura concurrente no deja en caché las filas viejas
         for destino, asunto, cuerpo in g.pop("saas_correos", []):  # después del commit: un fallo del correo no deshace la acción
             correo.enviar([destino], asunto, cuerpo)
         return {"result": "success", "reason": aviso or "", "mensaje": g.pop("saas_aviso_ok", "")}

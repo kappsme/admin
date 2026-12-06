@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import smtplib
+import ssl
 import time
 from email.message import EmailMessage
 from email.utils import formataddr
@@ -69,9 +70,16 @@ def es_cifrado(valor):
 
 
 def cifrar(texto):
-    """Texto plano -> «enc:v1:<token>». Ya cifrado se devuelve igual (guardar dos veces no lo cifra dos veces)."""
+    """Texto plano -> «enc:v1:<token>». Un valor ya cifrado (que se descifra con la llave actual) se devuelve igual: guardar dos veces no lo
+    cifra dos veces. Uno con el prefijo que NO se descifra es texto plano que casualmente empieza así: se cifra completo."""
     if es_cifrado(texto):
-        return texto
+        try:
+            descifrar(texto)
+            return texto
+        except SinLlave:
+            raise
+        except CorreoError:
+            pass
     return PREFIJO + _fernet().encrypt(str(texto).encode("utf-8")).decode("ascii")
 
 
@@ -209,9 +217,10 @@ def kwargs_mailman(cfg):
     if cfg.get("error"):
         raise CorreoError(cfg["error"])
     seguridad = cfg.get("seguridad")
-    ssl = seguridad == "ssl" or (seguridad == "auto" and cfg.get("puerto") == 465)
-    return {"host": cfg.get("servidor") or None, "port": cfg.get("puerto"), "username": cfg.get("usuario") or "",
-            "password": cfg.get("clave") or "", "use_ssl": ssl, "use_tls": seguridad == "starttls", "timeout": TIEMPO_ESPERA}
+    con_ssl = seguridad == "ssl" or (seguridad == "auto" and cfg.get("puerto") == 465)
+    datos = {"host": cfg.get("servidor") or None, "port": cfg.get("puerto"), "username": cfg.get("usuario") or "",
+             "password": cfg.get("clave") or "", "use_ssl": con_ssl, "use_tls": seguridad == "starttls", "timeout": TIEMPO_ESPERA}
+    return datos
 
 
 def _abrir(cfg):
@@ -220,14 +229,16 @@ def _abrir(cfg):
     if not cfg.get("servidor"):
         raise CorreoError("El correo saliente no está configurado (falta el servidor).")
     seguridad, puerto = cfg.get("seguridad"), cfg.get("puerto") or 587
+    verificar = seguridad in ("starttls", "ssl")  # configurado en la BD: se verifica el certificado del servidor; el respaldo «auto» queda como antes
+    contexto = ssl.create_default_context() if verificar else None
     if seguridad == "ssl" or (seguridad == "auto" and puerto == 465):
-        smtp = smtplib.SMTP_SSL(cfg["servidor"], puerto, timeout=TIEMPO_ESPERA)
+        smtp = smtplib.SMTP_SSL(cfg["servidor"], puerto, timeout=TIEMPO_ESPERA, context=contexto)
     else:
         smtp = smtplib.SMTP(cfg["servidor"], puerto, timeout=TIEMPO_ESPERA)
     try:
         smtp.ehlo()
         if seguridad == "starttls" or (seguridad == "auto" and smtp.has_extn("starttls")):
-            smtp.starttls()
+            smtp.starttls(context=contexto)
             smtp.ehlo()
         if cfg.get("usuario"):
             smtp.login(cfg["usuario"], cfg.get("clave") or "")

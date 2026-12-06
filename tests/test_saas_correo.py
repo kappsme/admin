@@ -39,7 +39,7 @@ class FakeSMTP:
     def __exit__(self, *a): return False
     def ehlo(self): pass
     def has_extn(self, n): return False
-    def starttls(self): pass
+    def starttls(self, context=None): pass
     def close(self): pass
 
     def login(self, u, c):
@@ -130,14 +130,21 @@ class TestCorreo(unittest.TestCase):
         filas = self.guardar(clave="secreta-falsa-1")
         with mock.patch.dict(main.saas.__globals__, {"_saas_correo_filas": lambda cur: filas}), main.kapps_admin.test_request_context("/saas"):
             flask.session.update(token="x", id=0, username="tester")
-            try:
-                html = main.saas()
-            except Exception as e:  # la plantilla base puede exigir datos de sesión que esta prueba no arma
-                self.skipTest("no se pudo renderizar /saas fuera de una sesión real: %s" % type(e).__name__)
+            html = main.saas()
         texto = html if isinstance(html, str) else html.get_data(as_text=True)
         self.assertIn("Configurada", texto)
         self.assertNotIn("secreta-falsa-1", texto)
         self.assertNotIn(filas["correo_clave"], texto)
+
+    def test_la_pagina_avisa_si_la_contrasena_no_se_descifra(self):
+        filas = self.guardar(clave="secreta-falsa-1")
+        os.environ["CONFIG_LLAVE"] = Fernet.generate_key().decode()  # llave cambiada
+        with mock.patch.dict(main.saas.__globals__, {"_saas_correo_filas": lambda cur: filas}), main.kapps_admin.test_request_context("/saas"):
+            flask.session.update(token="x", id=0, username="tester")
+            html = main.saas()
+        texto = html if isinstance(html, str) else html.get_data(as_text=True)
+        self.assertIn("no se puede usar", texto)
+        self.assertNotIn("secreta-falsa-1", texto)
 
     def test_correo_de_prueba_exito(self):
         with mock.patch("smtplib.SMTP", FakeSMTP):

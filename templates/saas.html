@@ -470,6 +470,7 @@
 				<h2>Correo saliente de la plataforma</h2>
 				<p class="saas-ayuda">Cuenta con la que TX y Admin envían correos (registro, avisos, cobros). Rige en menos de un minuto, sin reiniciar. Si el servidor queda vacío se usan las variables MAIL_* del .env.</p>
 				{% if not correo_llave %}<p class="saas-ayuda" role="alert"><b>Falta CONFIG_LLAVE en el .env</b>: no se puede guardar una contraseña. Cree la llave con <code>{{ correo_comando }}</code>, péguela como <code>CONFIG_LLAVE</code> en el .env de TX y de Admin y reinicie.</p>{% endif %}
+				{% if correo_error %}<p class="saas-ayuda" role="alert"><b>La contraseña guardada no se puede usar:</b> {{ correo_error }}</p>{% endif %}
 				<form id="saas-form-correo" class="row g-3 align-items-end" autocomplete="off">
 					<div class="col-md-5"><label class="form-label" for="co-servidor">Servidor</label>
 						<input id="co-servidor" name="servidor" class="form-control" maxlength="200" value="{{ correo.get('correo_servidor') or '' }}" placeholder="mail.ejemplo.com"></div>
