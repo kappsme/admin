@@ -13,7 +13,7 @@ Admin de Kapps (Flask + MySQL), app hermana de `../tx`. Código, comentarios e i
 En este orden (el mismo que en `../tx/CLAUDE.md`):
 
 1. **Respaldar la base de datos** (todos los esquemas: `kapps_db`, `tx` y sus `_pre`).
-2. **Correr `kappsdb/SQL_DDL_DML_UPDATES.sql` antes de desplegar el código** (con un usuario con CREATE/ALTER; nunca la contraseña root en scripts ni en la app). Agrega, entre otras, `saas_avisos_enviados` y las columnas `intento_programar` y `revisado`.
+2. **Correr `kappsdb/SQL_DDL_DML_UPDATES.sql` antes de desplegar el código** (con un usuario con CREATE/ALTER; nunca la contraseña root en scripts ni en la app). Agrega, entre otras, `saas_avisos_enviados` y las columnas `intento_programar` y `revisado`. Para el sandbox (`kapps_db_pre`, `tx_pre`) generar la variante con `./sql_ambiente.sh kapps_db_pre` y correrla también.
 3. **Desplegar TX y Admin**, reconstruyendo la imagen de Admin: ahora necesita `cryptography`.
 4. **Fijar `CONFIG_LLAVE`**, idéntica en los `.env` de TX y Admin y **sin cambiarla después** (si cambia hay que guardar de nuevo las contraseñas de correo). Generarla con `python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
 5. **Admin › Correo**: guardar la cuenta de correo de la plataforma y enviar la prueba.
