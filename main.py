@@ -16,6 +16,7 @@ import saas_planes
 import saas_onvo
 import saas_reembolsos
 import correo
+import saas_correo_config
 
 # ENV Variables
 load_dotenv()
@@ -671,6 +672,14 @@ def crud_parameter():
         id_kapp = ids[0]
         id_parametro = ids[1]
         new_parameter_value = request.json["new_parameter_value"]
+        cursor.execute("select nombre from kapps_db.tx_params_cat where id=%s", [id_parametro])
+        categoria = cursor.fetchone() or {}
+        if categoria.get("nombre") == "correo_contacto_password" and new_parameter_value:
+            try:  # la contraseña de correo de la KAPP se guarda cifrada (TX acepta también las antiguas en texto plano)
+                new_parameter_value = saas_correo_config.proteger(new_parameter_value)
+            except saas_correo_config.SinLlave as e:
+                cursor.close()
+                return {'success': False, 'reason': 'No se guardó la contraseña: %s' % e, 'data': None}
         cursor.execute("select 1 from kapps_db.tx_params where kapp_id=%s and tx_params_cat_id=%s", (id_kapp, id_parametro))
         if cursor.fetchone():
             cursor.execute("update kapps_db.tx_params set valor=%s where kapp_id=%s and tx_params_cat_id=%s",
@@ -1045,6 +1054,20 @@ SAAS_CLAVES_BOOLEANAS = ("qr", "correo", "whatsapp", "caja")
 SAAS_ESTADOS = ("activa", "pendiente_pago", "morosa", "cancelada_fin_periodo", "degradada")
 
 
+def _leer_parametros_correo():
+    """Filas correo_* de saas_parametros para saas_correo_config (la contraseña sigue cifrada; ese módulo la descifra al armar el envío)."""
+    con = DBConn()
+    try:
+        cur = con.cursor()
+        cur.execute("select clave, valor from kapps_db.saas_parametros where clave like 'correo!_%' escape '!'")
+        return {c: v for c, v in cur.fetchall()}
+    finally:
+        con.close()
+
+
+saas_correo_config.registrar_lector(_leer_parametros_correo)
+
+
 class SaasError(Exception):
     """Dato inválido en una acción de Planes SaaS: el mensaje se devuelve tal cual al navegador.
     confirmar=True: lo hecho antes del error se conserva (commit en vez de rollback), p. ej. el rechazo y la alerta de reembolso."""
@@ -1302,6 +1325,90 @@ def _saas_guardar_gracia(cur, d):  # 9
                 raise SaasError("El número y el titular de SINPE admiten hasta 80 caracteres")
             cur.execute("insert into kapps_db.saas_parametros (clave, valor) values (%s,%s) on duplicate key update valor=values(valor)", [clave, valor])
     cur.execute("insert into kapps_db.saas_parametros (clave, valor) values ('dias_gracia_pago', %s) on duplicate key update valor=values(valor)", [str(dias)])
+
+
+CORREO_CAMPOS = ("servidor", "puerto", "seguridad", "usuario", "remitente", "remitente_nombre", "avisos")
+_CORREO_VALIDO = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
+
+
+def _saas_correo_filas(cur):
+    cur.execute("select clave, valor from kapps_db.saas_parametros where clave like 'correo!_%' escape '!'")
+    return {f["clave"]: f["valor"] for f in cur.fetchall()}
+
+
+def _saas_correo_guardar(cur, d):  # 32 Correo saliente de la plataforma. Contraseña vacía = conservar la actual
+    nuevo = {}
+    for campo in CORREO_CAMPOS:
+        nuevo["correo_" + campo] = " ".join(str(d.get(campo) or "").split())
+    if len(nuevo["correo_servidor"]) > 200:
+        raise SaasError("El servidor admite hasta 200 caracteres")
+    if nuevo["correo_servidor"]:
+        if not nuevo["correo_puerto"].isdigit() or not 1 <= int(nuevo["correo_puerto"]) <= 65535:
+            raise SaasError("El puerto debe ser un número entre 1 y 65535")
+        if nuevo["correo_seguridad"] not in saas_correo_config.SEGURIDADES:
+            raise SaasError("Elija la seguridad: ninguna, STARTTLS o SSL")
+    for campo, nombre in (("correo_usuario", "El usuario"), ("correo_remitente_nombre", "El nombre del remitente")):
+        if len(nuevo[campo]) > 120:
+            raise SaasError("%s admite hasta 120 caracteres" % nombre)
+    if nuevo["correo_remitente"] and not _CORREO_VALIDO.match(nuevo["correo_remitente"]):
+        raise SaasError("La dirección del remitente no es válida")
+    avisos = [a.strip() for a in re.split(r"[,;\s]+", nuevo["correo_avisos"]) if a.strip()]
+    if any(not _CORREO_VALIDO.match(a) for a in avisos):
+        raise SaasError("Los correos para avisos de la plataforma no son válidos (sepárelos con coma)")
+    nuevo["correo_avisos"] = ", ".join(avisos)
+    if len(nuevo["correo_avisos"]) > 250:
+        raise SaasError("Los correos para avisos admiten hasta 250 caracteres")
+    clave = str(d.get("clave") or "")
+    anterior = _saas_correo_filas(cur)
+    cambios = [c[len("correo_"):] for c in nuevo if (anterior.get(c) or "") != nuevo[c]]
+    if clave:
+        if len(clave) > 100:
+            raise SaasError("La contraseña admite hasta 100 caracteres")
+        try:
+            nuevo["correo_clave"] = saas_correo_config.proteger(clave)
+        except saas_correo_config.SinLlave as e:
+            raise SaasError("No se guardó la contraseña: %s" % e) from None
+        cambios.append("clave")
+    for c, v in nuevo.items():
+        cur.execute("insert into kapps_db.saas_parametros (clave, valor) values (%s,%s) on duplicate key update valor=values(valor)", [c, v])
+    if clave:
+        cur.execute("insert into kapps_db.saas_parametros (clave, valor) values ('correo_clave_fecha', date_format(now(),'%%Y-%%m-%%d %%H:%%i')) "
+                    "on duplicate key update valor=values(valor)")
+    if cambios:  # quién y cuándo, nunca los valores
+        cur.execute("insert into kapps_db.saas_correo_auditoria (actor, campos) values (%s,%s)", [str(d.get("_actor") or "admin")[:80], ", ".join(cambios)])
+    saas_correo_config.invalidar()
+
+
+def _saas_correo_probar(cur, d):  # 33 Correo de prueba con lo que hay en el formulario (sin guardar). Falla con SaasError(error exacto, sin contraseña)
+    vigente = saas_correo_config.configuracion(forzar=True)
+    servidor = " ".join(str(d.get("servidor") or "").split())
+    seguridad = str(d.get("seguridad") or "")
+    if not servidor:
+        raise SaasError("Escriba el servidor para probar")
+    if seguridad not in saas_correo_config.SEGURIDADES:
+        raise SaasError("Elija la seguridad: ninguna, STARTTLS o SSL")
+    try:
+        puerto = int(str(d.get("puerto") or "").strip())
+    except ValueError:
+        raise SaasError("El puerto debe ser un número") from None
+    usuario = " ".join(str(d.get("usuario") or "").split())
+    clave = str(d.get("clave") or "")
+    if not clave:  # vacía = la guardada, pero solo si se prueba el mismo servidor y usuario (no se manda a otro lado)
+        if vigente.get("error"):
+            raise SaasError(vigente["error"])
+        if vigente.get("servidor") == servidor and vigente.get("usuario") == usuario:
+            clave = vigente["clave"]
+    cfg = {"servidor": servidor, "puerto": puerto, "seguridad": seguridad, "usuario": usuario, "clave": clave, "error": None,
+           "remitente": saas_correo_config._remitente(d.get("remitente") or usuario, d.get("remitente_nombre"))}
+    destino = str(d.get("destino") or "").strip()
+    if not destino:
+        cur.execute("select email from kapps_db.accounts where id=%s", [session.get("id")])
+        destino = (cur.fetchone() or {}).get("email") or ""
+    ok, texto = saas_correo_config.probar(cfg, destino)
+    if not ok:
+        raise SaasError(texto)
+    g.saas_aviso_ok = texto
+    return None
 
 
 def _saas_correo_kapp(cur, kapp_id, asunto, cuerpo):
@@ -1828,7 +1935,8 @@ SAAS_ACCIONES = {"1": _saas_editor_viejo, "2": _saas_editor_viejo, "3": _saas_ed
                  "23": _saas_promo_guardar, "24": _saas_promo_publicar, "25": _saas_promo_retirar,
                  "26": _saas_terminos_guardar, "27": _saas_terminos_publicar,
                  "28": _saas_reembolso(saas_reembolsos.aprobar), "29": _saas_reembolso(saas_reembolsos.rechazar),
-                 "30": _saas_reembolso(saas_reembolsos.marcar_hecho), "31": _saas_reembolso(saas_reembolsos.reembolsar_onvo)}
+                 "30": _saas_reembolso(saas_reembolsos.marcar_hecho), "31": _saas_reembolso(saas_reembolsos.reembolsar_onvo),
+                 "32": _saas_correo_guardar, "33": _saas_correo_probar}
 
 
 def _saas_catalogo(cursor):
@@ -1920,10 +2028,15 @@ def saas():
                        where pp.metodo='sinpe_directo' and pp.estado='pendiente' order by pp.id""")
     pagos_pendientes = cursor.fetchall()
     reembolsos = _saas_reembolsos_lista(cursor)
+    correo_filas = _saas_correo_filas(cursor)
+    cursor.execute("select actor, campos, date_format(fecha,'%Y-%m-%d %H:%i') fecha from kapps_db.saas_correo_auditoria order by id desc limit 10")
+    correo_auditoria = cursor.fetchall()
     cursor.close(); mysqlConn.close()
     return render_template("saas.html", planes=planes, addons=addons, suscripciones=suscripciones, **catalogo,
                            addons_susc=addons_susc, kapps_legado=kapps_legado, cobros=cobros, dias_gracia=fila["valor"] if fila else "7",
-                           sinpe_numero=sinpe.get("sinpe_numero", ""), sinpe_titular=sinpe.get("sinpe_titular", ""), pagos_pendientes=pagos_pendientes, reembolsos=reembolsos)
+                           sinpe_numero=sinpe.get("sinpe_numero", ""), sinpe_titular=sinpe.get("sinpe_titular", ""), pagos_pendientes=pagos_pendientes, reembolsos=reembolsos,
+                           correo=correo_filas, correo_auditoria=correo_auditoria, correo_llave=saas_correo_config.llave_disponible(),
+                           correo_comando=saas_correo_config.COMANDO_LLAVE)
 
 
 @kapps_admin.route("/crud_saas", methods=["POST"])
@@ -1943,7 +2056,7 @@ def crud_saas():
         mysqlConn.commit()
         for destino, asunto, cuerpo in g.pop("saas_correos", []):  # después del commit: un fallo del correo no deshace la acción
             correo.enviar([destino], asunto, cuerpo)
-        return {"result": "success", "reason": aviso or ""}
+        return {"result": "success", "reason": aviso or "", "mensaje": g.pop("saas_aviso_ok", "")}
     except SaasError as e:
         mysqlConn.commit() if e.confirmar else mysqlConn.rollback()
         return {"result": "error", "reason": str(e)}

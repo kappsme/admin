@@ -14,7 +14,7 @@
 	</div>
 
 	<ul class="nav nav-tabs mb-3" id="saas-tabs" role="tablist">
-		{% for id, titulo in [('planes','Planes'),('paquetes','Paquetes'),('precios','Precios por plan'),('promociones','Promociones'),('terminos','Términos'),('suscripciones','Suscripciones'),('cobros','Cobros'),('pagos','Pagos por aprobar'),('reembolsos','Reembolsos'),('parametros','Parámetros')] %}
+		{% for id, titulo in [('planes','Planes'),('paquetes','Paquetes'),('precios','Precios por plan'),('promociones','Promociones'),('terminos','Términos'),('suscripciones','Suscripciones'),('cobros','Cobros'),('pagos','Pagos por aprobar'),('reembolsos','Reembolsos'),('correo','Correo'),('parametros','Parámetros')] %}
 		<li class="nav-item" role="presentation">
 			<button class="nav-link {{ 'active' if loop.first }}" id="tab-{{ id }}" data-bs-toggle="tab" data-bs-target="#panel-{{ id }}" type="button"
 				role="tab" aria-controls="panel-{{ id }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ titulo }}</button>
@@ -462,6 +462,49 @@
 					</tbody>
 				</table>
 			</div>
+		</div>
+
+		<!-- CORREO -->
+		<div class="tab-pane fade" id="panel-correo" role="tabpanel" aria-labelledby="tab-correo">
+			<section class="tx-panel">
+				<h2>Correo saliente de la plataforma</h2>
+				<p class="saas-ayuda">Cuenta con la que TX y Admin envían correos (registro, avisos, cobros). Rige en menos de un minuto, sin reiniciar. Si el servidor queda vacío se usan las variables MAIL_* del .env.</p>
+				{% if not correo_llave %}<p class="saas-ayuda" role="alert"><b>Falta CONFIG_LLAVE en el .env</b>: no se puede guardar una contraseña. Cree la llave con <code>{{ correo_comando }}</code>, péguela como <code>CONFIG_LLAVE</code> en el .env de TX y de Admin y reinicie.</p>{% endif %}
+				<form id="saas-form-correo" class="row g-3 align-items-end" autocomplete="off">
+					<div class="col-md-5"><label class="form-label" for="co-servidor">Servidor</label>
+						<input id="co-servidor" name="servidor" class="form-control" maxlength="200" value="{{ correo.get('correo_servidor') or '' }}" placeholder="mail.ejemplo.com"></div>
+					<div class="col-6 col-md-2"><label class="form-label" for="co-puerto">Puerto</label>
+						<input id="co-puerto" name="puerto" type="number" min="1" max="65535" class="form-control" value="{{ correo.get('correo_puerto') or '587' }}"></div>
+					<div class="col-6 col-md-3"><label class="form-label" for="co-seguridad">Seguridad</label>
+						<select id="co-seguridad" name="seguridad" class="form-select">
+							{% set seg = correo.get('correo_seguridad') or 'starttls' %}
+							<option value="ninguna" {{ 'selected' if seg == 'ninguna' }}>Ninguna</option>
+							<option value="starttls" {{ 'selected' if seg == 'starttls' }}>STARTTLS</option>
+							<option value="ssl" {{ 'selected' if seg == 'ssl' }}>SSL</option></select></div>
+					<div class="col-md-4"><label class="form-label" for="co-usuario">Usuario</label>
+						<input id="co-usuario" name="usuario" class="form-control" maxlength="120" autocomplete="off" value="{{ correo.get('correo_usuario') or '' }}"></div>
+					<div class="col-md-4"><label class="form-label" for="co-clave">Contraseña</label>
+						<input id="co-clave" name="clave" type="password" class="form-control" maxlength="100" autocomplete="new-password" placeholder="{{ 'Reemplazar (vacío conserva la actual)' if correo.get('correo_clave') else 'Contraseña' }}">
+						<small class="saas-ayuda">{% if correo.get('correo_clave') %}Configurada{% if correo.get('correo_clave_fecha') %} (actualizada el {{ correo.get('correo_clave_fecha') }}){% endif %}{% else %}Sin configurar{% endif %}</small></div>
+					<div class="col-md-4"><label class="form-label" for="co-remitente">Remitente (dirección)</label>
+						<input id="co-remitente" name="remitente" type="email" class="form-control" maxlength="120" value="{{ correo.get('correo_remitente') or '' }}"></div>
+					<div class="col-md-4"><label class="form-label" for="co-remitente-nombre">Remitente (nombre visible)</label>
+						<input id="co-remitente-nombre" name="remitente_nombre" class="form-control" maxlength="120" value="{{ correo.get('correo_remitente_nombre') or '' }}"></div>
+					<div class="col-md-8"><label class="form-label" for="co-avisos">Correo para avisos de la plataforma</label>
+						<input id="co-avisos" name="avisos" class="form-control" maxlength="250" value="{{ correo.get('correo_avisos') or '' }}">
+						<small class="saas-ayuda">Recibe los comprobantes SINPE por aprobar y las solicitudes de retracto (varios, separados por coma). Vacío usa SOPORTE_CORREO del .env.</small></div>
+					<div class="col-12 d-flex flex-wrap gap-2 align-items-end">
+						<button type="submit" class="btn btn-primary">Guardar</button>
+						<div><label class="form-label" for="co-destino">Enviar prueba a</label>
+							<input id="co-destino" name="destino" type="email" class="form-control" placeholder="Vacío: mi correo"></div>
+						<button type="button" id="co-probar" class="btn btn-secondary">Enviar correo de prueba</button>
+					</div>
+				</form>
+				<p id="co-resultado" class="saas-ayuda" role="status"></p>
+				<hr>
+				<h3>Últimos cambios</h3>
+				<ul class="saas-ayuda">{% for a in correo_auditoria %}<li>{{ a.fecha }} · {{ a.actor }} · {{ a.campos }}</li>{% else %}<li>Sin cambios registrados.</li>{% endfor %}</ul>
+			</section>
 		</div>
 
 		<!-- PARÁMETROS -->

@@ -1,4 +1,4 @@
-// Pantalla «Planes SaaS»: cada formulario o botón envía su acción a /crud_saas (saas_accion 5 a 11, el catálogo por versiones 12 a 27 y los reembolsos 28 a 31; las acciones 1 a 4 del editor anterior ya no se usan).
+// Pantalla «Planes SaaS»: cada formulario o botón envía su acción a /crud_saas (saas_accion 5 a 11, el catálogo por versiones 12 a 27 y los reembolsos 28 a 31 y el correo 32 y 33; las acciones 1 a 4 del editor anterior ya no se usan).
 (function () {
   var root = document.getElementById('saas-root');
   if (!root) return;
@@ -168,4 +168,27 @@
       return { saas_accion: '30', referencia: ref, confirmo_panel: '1' };
     }, 'Reembolso marcado como hecho');
   });
+  // 32 y 33: correo saliente de la plataforma (la contraseña solo viaja si se escribe; vacía conserva la guardada)
+  var formCorreo = document.getElementById('saas-form-correo');
+  if (formCorreo) {
+    function datosCorreo(accion) {
+      var p = { saas_accion: accion };
+      Array.prototype.forEach.call(formCorreo.elements, function (el) { if (el.name) p[el.name] = el.value; });
+      return p;
+    }
+    formCorreo.addEventListener('submit', function (e) {
+      e.preventDefault();
+      enviar(datosCorreo('32'), 'Correo guardado').then(function (ok) { if (ok) recargar(); });
+    });
+    document.getElementById('co-probar').addEventListener('click', function () {
+      var salida = document.getElementById('co-resultado');
+      salida.textContent = 'Enviando…';
+      fetch($SCRIPT_ROOT + '/crud_saas', { method: 'POST', headers: { 'Content-type': 'application/json; charset=UTF-8' }, body: JSON.stringify(datosCorreo('33')) })
+        .then(function (r) { return r.json(); })
+        .then(function (json) {
+          salida.textContent = json.result === 'success' ? json.mensaje : 'Falló: ' + json.reason;
+          ui.toast(json.result === 'success' ? 'Correo de prueba enviado' : 'La prueba falló', json.result === 'success' ? 'ok' : 'error');
+        }).catch(function () { salida.textContent = 'Error de conexión'; });
+    });
+  }
 })();

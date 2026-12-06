@@ -2,11 +2,11 @@
 import os
 import re
 import secrets
-import smtplib
 import unicodedata
 from datetime import datetime
-from email.message import EmailMessage
 from html import escape
+
+import saas_correo_config
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 TX_URL = os.getenv("TX_BASE_URL", "https://kapps.me/tx")  # el tenant ingresa en TX_URL/<CLAVE>
@@ -158,11 +158,10 @@ def validar_usuario(d):
 def enviar_correo_acceso(destino, nombre_admin, kapp_nombre, clave, username, password, es_admin=True):
     """Correo de bienvenida con el acceso (link con la clave de la KAPP, usuario y contraseña temporal).
     es_admin=True: administrador de una KAPP nueva; False: usuario nuevo de una KAPP. Lanza excepción si falla."""
-    servidor, puerto = os.getenv("MAIL_SERVER"), int(os.getenv("MAIL_PORT") or 587)
-    usuario, clave_smtp = os.getenv("MAIL_USERNAME"), os.getenv("MAIL_PASSWORD")
-    remitente = os.getenv("MAIL_SENDER") or usuario
-    if not servidor or not remitente:
-        raise RuntimeError("Correo no configurado (MAIL_SERVER / MAIL_SENDER)")
+    cfg = saas_correo_config.configuracion()
+    remitente = cfg["remitente"]
+    if not cfg["servidor"] or not remitente:
+        raise RuntimeError("Correo no configurado (Admin > Planes SaaS > Correo, o MAIL_SERVER / MAIL_SENDER en el .env)")
     url = "%s/%s" % (TX_URL.rstrip("/"), clave)
     e = escape
     intro = ("Se creó la KAPP %s y usted es su administrador." if es_admin else "Se creó su usuario en la KAPP %s.")
@@ -191,17 +190,6 @@ def enviar_correo_acceso(destino, nombre_admin, kapp_nombre, clave, username, pa
     texto = ("Le damos la bienvenida a KAPPS.me\n\n%s\n\nAcceso: %s\nCódigo de KAPP: %s\nUsuario: %s\n"
              "Contraseña temporal: %s\n\nPor seguridad, cambie la contraseña en su primer ingreso.\n"
              % (intro % kapp_nombre, url, clave, username, password))
-    msg = EmailMessage()
     asunto = "KAPPS.me - Acceso de administrador de %s" if es_admin else "KAPPS.me - Bienvenido a %s"
-    msg["Subject"], msg["From"], msg["To"] = asunto % kapp_nombre, remitente, destino
-    msg.set_content(texto)
-    msg.add_alternative(html, subtype="html")
-    smtp = smtplib.SMTP_SSL(servidor, puerto, timeout=20) if puerto == 465 else smtplib.SMTP(servidor, puerto, timeout=20)
-    with smtp:
-        smtp.ehlo()
-        if puerto != 465 and smtp.has_extn("starttls"):
-            smtp.starttls()
-            smtp.ehlo()
-        if usuario:
-            smtp.login(usuario, clave_smtp or "")
-        smtp.send_message(msg)
+    msg = saas_correo_config.mensaje(cfg, [destino], asunto % kapp_nombre, texto, html)
+    saas_correo_config.enviar_mensaje(cfg, msg)
