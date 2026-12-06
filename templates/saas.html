@@ -447,6 +447,7 @@
 								{% elif r.onvo_incierto %}
 								<span class="saas-ayuda">No sabemos si ONVO lo creó</span>
 								<button type="button" class="btn btn-primary btn-sm saas-reembolso-onvo">Reintentar</button>
+								<button type="button" class="btn btn-secondary btn-sm saas-reembolso-hecho" data-incierto="1">Marcar hecho</button>
 								{% else %}
 								<button type="button" class="btn btn-primary btn-sm saas-reembolso-onvo" {% if r.onvo_refunds_fallidos %}data-fallido="1"{% endif %}>Reembolsar por ONVO</button>
 								<button type="button" class="btn btn-secondary btn-sm saas-reembolso-hecho">Marcar hecho</button>

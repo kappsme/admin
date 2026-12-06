@@ -21,6 +21,7 @@ dentro de «Aprobar»: así aprobar no mueve dinero por sorpresa y el cierre sig
 recibo solo con el estado `hecho`."""
 import logging
 import os
+from datetime import datetime, timezone
 from decimal import Decimal
 
 import saas_onvo
@@ -250,16 +251,22 @@ def marcar_hecho(cur, d, correo):
         return "Esa solicitud ya estaba marcada como hecha: no se cambió nada"
     if r["estado"] != "aprobado":
         raise ReembolsoError("Solo se marca como hecho un reembolso aprobado (esta está %s)" % r["estado"])
-    if r["onvo_incierto"]:
-        raise ReembolsoError("No sabemos si ONVO creó el reembolso: use «Reintentar» (misma llave, no se duplica) para confirmarlo antes de devolver nada a mano")
-    if r["onvo_refund_id"]:  # ONVO ya tiene un reembolso: devolverlo a mano además lo pagaría dos veces, salvo que ONVO diga que falló
+    referencia = " ".join(str(d.get("referencia") or "").split())
+    if r["onvo_incierto"]:  # salida manual de la incertidumbre: exige la referencia y la confirmación de que se revisó el panel de ONVO
+        if not referencia or str(d.get("confirmo_panel") or "") not in ("1", "true", "True"):
+            raise ReembolsoError("No sabemos si ONVO creó el reembolso: pulse «Reintentar», o indique la referencia (la de ONVO o la de la transferencia a mano) "
+                                 "y confirme que revisó el panel de ONVO")
+        log.warning("Reembolso %s marcado hecho en resultado incierto por %s el %s, referencia %s", r["id"], d.get("_actor") or "admin",
+                    datetime.now(timezone.utc).isoformat(timespec="seconds"), referencia)
+    if r["onvo_refund_id"] and not r["onvo_incierto"]:  # ONVO ya tiene un reembolso: devolverlo a mano además lo pagaría dos veces, salvo que ONVO diga que falló
         try:
             estado = (saas_onvo.obtener_reembolso(r["onvo_refund_id"]) or {}).get("status") if os.getenv("ONVO_SECRET_KEY") else None
         except saas_onvo.OnvoError:
             estado = None
         if estado != "failed":
             raise ReembolsoError("ONVO ya tiene un reembolso para esta solicitud (%s) y no consta que haya fallado: use «Consultar» en vez de devolverlo a mano" % r["onvo_refund_id"])
-    _hecho(cur, r, str(d.get("_actor") or "admin"), " ".join(str(d.get("referencia") or "").split()), correo)
+    _hecho(cur, r, str(d.get("_actor") or "admin"), referencia, correo)
+    cur.execute("update kapps_db.saas_reembolsos set onvo_incierto=0 where id=%s", [r["id"]])
     return ""
 
 
@@ -298,7 +305,8 @@ def reembolsar_onvo(cur, d, correo):
         raise ReembolsoError("ONVO no está configurado (falta ONVO_SECRET_KEY): devuelva el dinero a mano y use «Marcar hecho»")
     actor = str(d.get("_actor") or "admin")
     fallidos = [x for x in (r["onvo_refunds_fallidos"] or "").split(",") if x]
-    llave = "kapps-reembolso-%d" % r["id"] + ("-%d" % len(fallidos) if fallidos else "")  # cada intento nuevo tras un fallo definitivo usa llave nueva
+    intentos = int(r["onvo_intentos"] or 0)  # fallos definitivos previos: cada intento nuevo tras uno usa llave nueva
+    llave = "kapps-reembolso-%d" % r["id"] + ("-%d" % intentos if intentos else "")  # cada intento nuevo tras un fallo definitivo usa llave nueva
     try:
         if r["onvo_refund_id"]:
             resp = saas_onvo.obtener_reembolso(r["onvo_refund_id"])
@@ -312,10 +320,13 @@ def reembolsar_onvo(cur, d, correo):
                 raise ReembolsoError("ONVO no devolvió el id del reembolso: revise el panel de ONVO antes de reintentar")
             cur.execute("update kapps_db.saas_reembolsos set onvo_refund_id=%s, onvo_incierto=0 where id=%s", [str(resp["id"])[:80], r["id"]])
     except saas_onvo.OnvoError as e:
-        if not r["onvo_refund_id"] and (e.status == 0 or e.status >= 500):  # no sabemos si ONVO lo creó: se confirma la marca y se reintenta con la MISMA llave
+        if not r["onvo_refund_id"] and (e.status in (0, 408, 429) or e.status >= 500):  # transitorio: no sabemos si ONVO lo creó; se reintenta con la MISMA llave
             cur.execute("update kapps_db.saas_reembolsos set onvo_incierto=1 where id=%s", [r["id"]])
             return ("No sabemos si ONVO creó el reembolso (código %s). Pulse «Reintentar»: usa la misma llave y no se duplica. "
                     "No lo devuelva a mano todavía" % e.status)
+        if r["onvo_incierto"]:
+            raise ReembolsoError("ONVO rechazó el reintento (código %s). Revise el panel de ONVO: si el reembolso ya existe o lo devolvió a mano, "
+                                 "use «Marcar hecho» con la referencia" % e.status)
         raise ReembolsoError("ONVO no aceptó el reembolso (código %s). Revise el pago en el panel de ONVO; si hay que devolverlo a mano use «Marcar hecho»" % e.status)
     estado = (resp or {}).get("status") if isinstance(resp, dict) else None
     refund_id = str(resp.get("id") or r["onvo_refund_id"] or "") if isinstance(resp, dict) else r["onvo_refund_id"]
@@ -323,7 +334,7 @@ def reembolsar_onvo(cur, d, correo):
         _hecho(cur, r, actor, refund_id, correo)
         return ""
     if estado == "failed":  # el id fallido se conserva en el historial de la fila, y se suelta el vigente: así «Marcar hecho» vuelve a ser posible
-        cur.execute("update kapps_db.saas_reembolsos set onvo_refund_id=null, onvo_incierto=0, onvo_refunds_fallidos=%s where id=%s",
-                    [",".join(fallidos + [refund_id])[-255:], r["id"]])
+        cur.execute("update kapps_db.saas_reembolsos set onvo_refund_id=null, onvo_incierto=0, onvo_intentos=onvo_intentos+1, onvo_refunds_fallidos=%s where id=%s",
+                    [",".join(fallidos + [refund_id]), r["id"]])
         return "ONVO reportó que el reembolso falló (%s). Devuelva el dinero a mano y use «Marcar hecho»; si prefiere reintentar por ONVO, verifique antes que no se haya devuelto a mano" % ((resp or {}).get("failureReason") or "sin detalle")
     return "ONVO recibió el reembolso y lo está procesando (%s). Pulse «Consultar» en unos minutos para ver el resultado" % (estado or "pendiente")

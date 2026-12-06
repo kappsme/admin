@@ -141,7 +141,7 @@
       if (!b) return;
       b.addEventListener('click', function () {
         if (confirmacion && !window.confirm(confirmacion)) return;
-        var datos = typeof payload === 'function' ? payload() : payload;
+        var datos = typeof payload === 'function' ? payload(b) : payload;
         if (datos === null) return;
         datos.reembolso_id = id;
         enviar(datos, exito).then(function (ok) { if (ok) recargar(); });
@@ -157,9 +157,15 @@
     accion('.saas-reembolso-onvo', { saas_accion: '31' }, 'Reembolso enviado a ONVO',
       bOnvo && bOnvo.dataset.fallido ? 'Un reembolso anterior falló en ONVO. Verifique que no se haya devuelto a mano. ¿Crear otro reembolso en ONVO?'
         : '¿Enviar o consultar el reembolso en ONVO? El dinero se devuelve al cliente por el mismo medio de pago.');
-    accion('.saas-reembolso-hecho', function () {
-      var ref = window.prompt('Ya devolví el dinero a mano. Referencia del reembolso (opcional):', '');
-      return ref === null ? null : { saas_accion: '30', referencia: ref };
+    accion('.saas-reembolso-hecho', function (boton) {
+      var incierto = boton && boton.dataset && boton.dataset.incierto;
+      var ref = window.prompt(incierto ? 'Referencia obligatoria: id del reembolso en el panel de ONVO o referencia de la transferencia a mano:'
+                                       : 'Ya devolví el dinero a mano. Referencia del reembolso (opcional):', '');
+      if (ref === null) return null;
+      if (!incierto) return { saas_accion: '30', referencia: ref };
+      if (!ref.trim()) { window.alert('La referencia es obligatoria.'); return null; }
+      if (!window.confirm('Confirmo que revisé el panel de ONVO y el reembolso está hecho o lo hice a mano')) return null;
+      return { saas_accion: '30', referencia: ref, confirmo_panel: '1' };
     }, 'Reembolso marcado como hecho');
   });
 })();

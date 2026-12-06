@@ -713,6 +713,38 @@ class TestReembolsos(unittest.TestCase):
         f = self.fila("saas_reembolsos", r)
         self.assertEqual((f["estado"], f["onvo_refund_id"], f["onvo_refunds_fallidos"]), ("hecho", "re_zz3b", "re_zz3"))
 
+    def test_incierto_se_puede_cerrar_con_referencia_y_confirmacion(self):
+        r = self.aprobada("paquete", self.compra("pi_zzinc2"))
+        self.fallas[("POST", "/refunds")] = saas_onvo.OnvoError(504, {})
+        self.accion("31", reembolso_id=r)
+        self.fallas[("POST", "/refunds")] = saas_onvo.OnvoError(409, {})  # 4xx en el reintento: revisar el panel, sigue incierto
+        with self.assertRaises(main.SaasError) as e:
+            self.accion("31", reembolso_id=r)
+        self.assertIn("panel de ONVO", str(e.exception))
+        self.assertEqual(self.fila("saas_reembolsos", r)["onvo_incierto"], 1)
+        self.accion("30", reembolso_id=r, referencia="re_panel_1", confirmo_panel="1")
+        f = self.fila("saas_reembolsos", r)
+        self.assertEqual((f["estado"], f["onvo_refund_id"], f["onvo_incierto"], f["resuelto_por"]), ("hecho", "re_panel_1", 0, "tester"))
+        self.assertIn("Le reembolsamos", self.correos()[0][1])
+
+    def test_408_y_429_son_transitorios(self):
+        for codigo in (408, 429):
+            r = self.aprobada("paquete", self.compra("pi_zzt%d" % codigo))
+            self.fallas[("POST", "/refunds")] = saas_onvo.OnvoError(codigo, {})
+            self.assertIn("Reintentar", self.accion("31", reembolso_id=r))
+            self.assertEqual(self.fila("saas_reembolsos", r)["onvo_incierto"], 1)
+
+    def test_contador_de_intentos_y_ids_fallidos_largos(self):
+        r = self.aprobada("paquete", self.compra("pi_zzcnt"))
+        for i in range(1, 4):
+            self.respuestas[("POST", "/refunds")] = {"id": "re_zz_%s_%d" % ("x" * 80, i), "status": "failed"}
+            self.accion("31", reembolso_id=r)
+        f = self.fila("saas_reembolsos", r)
+        self.assertEqual(f["onvo_intentos"], 3)
+        self.assertEqual(len(f["onvo_refunds_fallidos"].split(",")), 3)  # sin truncar
+        self.assertEqual([x[3] for x in self.llamadas_a("POST", "/refunds")],
+                         ["kapps-reembolso-%d" % r, "kapps-reembolso-%d-1" % r, "kapps-reembolso-%d-2" % r])
+
     def test_error_definitivo_de_onvo_no_cambia_nada(self):
         self.fallas[("POST", "/refunds")] = saas_onvo.OnvoError(400, {})
         otra = self.aprobada("paquete", self.compra("pi_zzpaq4"))
@@ -727,13 +759,16 @@ class TestReembolsos(unittest.TestCase):
         self.assertIn("Reintentar", self.accion("31", reembolso_id=r))
         self.assertEqual(self.fila("saas_reembolsos", r)["onvo_incierto"], 1)
         with self.assertRaises(main.SaasError) as e:
-            self.accion("30", reembolso_id=r)  # no se devuelve a mano mientras no se sepa
+            self.accion("30", reembolso_id=r)  # sin referencia ni confirmación no se marca
         self.assertIn("Reintentar", str(e.exception))
+        with self.assertRaises(main.SaasError):
+            self.accion("30", reembolso_id=r, referencia="re_x")  # falta la confirmación del panel
+        self.assertEqual(self.fila("saas_reembolsos", r)["estado"], "aprobado")
         html = self.vista()
         fila = html[html.index('data-reembolso-id="%d"' % r):]
         fila = fila[:fila.index("</tr>")]
         self.assertIn("Reintentar", fila)
-        self.assertNotIn("saas-reembolso-hecho", fila)
+        self.assertIn('data-incierto="1"', fila)
         del self.fallas[("POST", "/refunds")]
         self.respuestas[("POST", "/refunds")] = {"id": "re_zzinc", "status": "succeeded"}
         self.accion("31", reembolso_id=r)

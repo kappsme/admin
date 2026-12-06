@@ -1870,7 +1870,7 @@ def _saas_catalogo(cursor):
 
 def _saas_reembolsos_lista(cursor):
     """Solicitudes de retracto: las que esperan decisión primero, luego las aprobadas por devolver, y después el resto (las más recientes de cada grupo arriba)."""
-    cursor.execute("""select r.id, r.kapp_id, k.clave, k.name negocio, r.concepto, r.version_codigo, r.monto, r.estado, r.motivo, r.razon, r.mensajes, r.onvo_refund_id, r.onvo_incierto, r.onvo_refunds_fallidos,
+    cursor.execute("""select r.id, r.kapp_id, k.clave, k.name negocio, r.concepto, r.version_codigo, r.monto, r.estado, r.motivo, r.razon, r.mensajes, r.onvo_refund_id, r.onvo_incierto, r.onvo_refunds_fallidos, r.onvo_intentos,
                              date_format(r.solicitado,'%Y-%m-%d %H:%i') solicitado, date_format(r.pagado,'%Y-%m-%d') pagado_el,
                              date(r.pagado) pagado_d,
                              coalesce(nullif(trim(concat(coalesce(a.name,''),' ',coalesce(a.lastname,''))),''), a.username) solicitante, a.email correo
