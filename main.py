@@ -1872,11 +1872,15 @@ def _saas_reembolsos_lista(cursor):
     """Solicitudes de retracto: las que esperan decisión primero, luego las aprobadas por devolver, y después el resto (las más recientes de cada grupo arriba)."""
     cursor.execute("""select r.id, r.kapp_id, k.clave, k.name negocio, r.concepto, r.version_codigo, r.monto, r.estado, r.motivo, r.razon, r.mensajes, r.onvo_refund_id,
                              date_format(r.solicitado,'%Y-%m-%d %H:%i') solicitado, date_format(r.pagado,'%Y-%m-%d') pagado_el,
-                             datediff(curdate(), date(r.pagado)) dias,
+                             date(r.pagado) pagado_d,
                              coalesce(nullif(trim(concat(coalesce(a.name,''),' ',coalesce(a.lastname,''))),''), a.username) solicitante, a.email correo
                         from kapps_db.saas_reembolsos r left join kapps_db.kapps k on k.id=r.kapp_id left join kapps_db.accounts a on a.id=r.cuenta_id
                        order by field(r.estado,'solicitado','aprobado','hecho','rechazado'), r.id desc limit 300""")
-    return cursor.fetchall()
+    lista = cursor.fetchall()
+    hoy = datetime.now(timezone(timedelta(hours=-6))).date()  # hoy en Costa Rica (UTC-6 todo el año), sin depender de la zona de la conexión
+    for f in lista:
+        f["dias"] = (hoy - f["pagado_d"]).days if f["pagado_d"] else None
+    return lista
 
 
 @kapps_admin.route("/saas", methods=["GET"])

@@ -154,7 +154,7 @@
       return motivo === null ? null : { saas_accion: '29', motivo: motivo };
     }, 'Retracto rechazado');
     accion('.saas-reembolso-onvo', { saas_accion: '31' }, 'Reembolso enviado a ONVO',
-      '¿Crear el reembolso en ONVO? El dinero se devuelve al cliente por el mismo medio de pago.');
+      '¿Enviar o consultar el reembolso en ONVO? El dinero se devuelve al cliente por el mismo medio de pago.');
     accion('.saas-reembolso-hecho', function () {
       var ref = window.prompt('Ya devolví el dinero a mano. Referencia del reembolso (opcional):', '');
       return ref === null ? null : { saas_accion: '30', referencia: ref };

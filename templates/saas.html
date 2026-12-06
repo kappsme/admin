@@ -441,8 +441,13 @@
 								<button type="button" class="btn btn-primary btn-sm saas-reembolso-aprobar">Aprobar</button>
 								<button type="button" class="btn btn-secondary btn-sm saas-reembolso-rechazar">Rechazar</button>
 								{% elif r.estado == 'aprobado' %}
+								{% if r.onvo_refund_id %}
+								<span class="saas-ayuda">Reembolso en ONVO: pendiente</span>
+								<button type="button" class="btn btn-primary btn-sm saas-reembolso-onvo">Consultar</button>
+								{% else %}
 								<button type="button" class="btn btn-primary btn-sm saas-reembolso-onvo">Reembolsar por ONVO</button>
 								<button type="button" class="btn btn-secondary btn-sm saas-reembolso-hecho">Marcar hecho</button>
+								{% endif %}
 								{% endif %}
 							</td>
 						</tr>

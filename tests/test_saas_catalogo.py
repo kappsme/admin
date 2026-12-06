@@ -562,6 +562,8 @@ class TestReembolsos(unittest.TestCase):
         (m,) = self.movimientos("descongelacion")
         self.assertEqual(m["cantidad"], 75)
         self.assertIn("Ya usó el paquete", self.correos()[0][2])
+        self.assertIn("Si cree que es un error, responda a este correo.", self.correos()[0][2])
+        self.assertNotIn("lo revisamos", self.correos()[0][2])
         self.assertEqual(self.fila("saas_compras_paquete", compra)["estado"], "pagado")
 
     def test_rechazar_idempotente(self):
@@ -639,22 +641,25 @@ class TestReembolsos(unittest.TestCase):
         self.assertEqual(self.fila("saas_reembolsos", r)["estado"], "solicitado")
 
     # ---------- diferencia ----------
-    def test_diferencia_vuelve_a_la_version_anterior_y_libera_la_programacion(self):
+    def test_diferencia_vuelve_a_la_version_anterior_y_deja_la_programacion_a_tx(self):
         saas_planes.aplicar_version(self.cur, self.kapp, self.deluxe["id"], "activa")
         self.cur.execute("update kapps_db.saas_suscripciones set onvo_subscription_id='sub_zz', onvo_schedule_id='sch_zz' where id=%s", [self.sus])
         self.cur.execute("""insert into kapps_db.saas_cambios_plan (kapp_id, tipo, desde_version_id, a_version_id, monto, estado, onvo_payment_intent_id, onvo_programar)
-                            values (%s,'subida',%s,%s,3000,'aplicado','pi_zzdif',1)""", [self.kapp, self.pro["id"], self.deluxe["id"]])
+                            values (%s,'subida',%s,%s,3000,'aplicado','pi_zzdif',0)""", [self.kapp, self.pro["id"], self.deluxe["id"]])
         cambio = self.cur.lastrowid
         cobro = self.cobro("pi_zzdif", "diferencia", 3000)
+        for clave in ("prog-c%d" % cambio, "prog-c%d" % (cambio + 1000), "prog-b77"):  # solo la alerta de ESTE cambio se borra
+            self.cur.execute("""insert into kapps_db.saas_cobros (kapp_id, suscripcion_id, onvo_id, monto, moneda, fecha, tipo, concepto, alerta)
+                                values (%s,%s,%s,0,'CRC',now(),'diferencia','diferencia',1)""", [self.kapp, self.sus, clave])
         r = self.reembolso("diferencia", cobro, 3000)
-        self.respuestas[("POST", "/subscription-schedules/sch_zz/release")] = {}
         self.accion("28", reembolso_id=r)
         s = self.sus_fila()
-        self.assertEqual((s["version"], s["onvo_subscription_id"], s["onvo_schedule_id"]), ("PRO-v1", "sub_zz", None))  # la suscripción sigue al precio anterior
-        self.assertEqual(self.llamadas_a("DELETE", "/subscriptions/sub_zz"), [])
-        self.assertEqual(len(self.llamadas_a("POST", "/subscription-schedules/sch_zz/release")), 1)
+        self.assertEqual((s["version"], s["onvo_subscription_id"], s["onvo_schedule_id"]), ("PRO-v1", "sub_zz", "sch_zz"))
+        self.assertEqual(self.llamadas, [])  # admin no hace trabajo de programaciones en ONVO
         c = self.fila("saas_cambios_plan", cambio)
-        self.assertEqual((c["estado"], c["onvo_programar"]), ("anulado", 0))
+        self.assertEqual((c["estado"], c["onvo_programar"]), ("anulado", 1))  # marcado para el reintento de tx
+        self.cur.execute("select onvo_id from kapps_db.saas_cobros where kapp_id=%s and alerta=1 order by onvo_id", [self.kapp])
+        self.assertEqual([f["onvo_id"] for f in self.cur.fetchall()], ["prog-b77", "prog-c%d" % (cambio + 1000)])
 
     def test_diferencia_si_ya_cambio_de_version_solo_queda_el_dinero(self):
         self.cur.execute("""insert into kapps_db.saas_cambios_plan (kapp_id, tipo, desde_version_id, a_version_id, monto, estado, onvo_payment_intent_id)
@@ -694,10 +699,9 @@ class TestReembolsos(unittest.TestCase):
     def test_reembolso_fallido_o_rechazado_por_onvo_queda_a_mano(self):
         r = self.aprobada("paquete", self.compra("pi_zzpaq3"))
         self.respuestas[("POST", "/refunds")] = {"id": "re_zz3", "status": "failed", "failureReason": "declined"}
-        with self.assertRaises(main.SaasError) as e:
-            self.accion("31", reembolso_id=r)
-        self.assertIn("Marcar hecho", str(e.exception))
-        self.assertEqual(self.fila("saas_reembolsos", r)["estado"], "aprobado")
+        self.assertIn("Marcar hecho", self.accion("31", reembolso_id=r))
+        f = self.fila("saas_reembolsos", r)
+        self.assertEqual((f["estado"], f["onvo_refund_id"]), ("aprobado", None))  # se suelta el id: ya se puede devolver a mano
         self.fallas[("POST", "/refunds")] = saas_onvo.OnvoError(400, {})
         otra = self.aprobada("paquete", self.compra("pi_zzpaq4"))
         with self.assertRaises(main.SaasError) as e:
@@ -735,6 +739,95 @@ class TestReembolsos(unittest.TestCase):
         self.assertEqual(len([c for c in self.correos() if "Le reembolsamos" in c[1]]), 1)
         with self.assertRaises(main.SaasError):
             self.accion("28", reembolso_id=999999999)  # inexistente
+
+    # ---------- fix round 1 ----------
+    def test_marcar_hecho_no_paga_dos_veces_un_reembolso_de_onvo(self):
+        r = self.aprobada("paquete", self.compra("pi_zzdoble"))
+        self.respuestas[("POST", "/refunds")] = {"id": "re_zz7", "status": "pending"}
+        self.accion("31", reembolso_id=r)
+        for estado in ("pending", "succeeded"):
+            self.respuestas[("GET", "/refunds/re_zz7")] = {"id": "re_zz7", "status": estado}
+            with self.assertRaises(main.SaasError) as e:
+                self.accion("30", reembolso_id=r)
+            self.assertIn("Consultar", str(e.exception))
+        self.assertEqual(self.fila("saas_reembolsos", r)["estado"], "aprobado")
+        html = self.vista()
+        fila = html[html.index('data-reembolso-id="%d"' % r):]
+        fila = fila[:fila.index("</tr>")]
+        self.assertIn("Reembolso en ONVO: pendiente", fila)
+        self.assertIn("Consultar", fila)
+        self.assertNotIn("saas-reembolso-hecho", fila)
+        self.respuestas[("GET", "/refunds/re_zz7")] = {"id": "re_zz7", "status": "failed"}  # solo si ONVO dice que falló se permite a mano
+        self.accion("30", reembolso_id=r)
+        self.assertEqual(self.fila("saas_reembolsos", r)["estado"], "hecho")
+
+    def test_marcar_hecho_si_onvo_no_responde_no_se_arriesga(self):
+        r = self.aprobada("paquete", self.compra("pi_zzdoble2"))
+        self.cur.execute("update kapps_db.saas_reembolsos set onvo_refund_id='re_zz8' where id=%s", [r])
+        self.fallas[("GET", "/refunds/re_zz8")] = saas_onvo.OnvoError(500, {})
+        with self.assertRaises(main.SaasError):
+            self.accion("30", reembolso_id=r)
+        self.assertEqual(self.fila("saas_reembolsos", r)["estado"], "aprobado")
+
+    def test_plan_con_pagos_posteriores_no_se_aprueba(self):
+        self.cur.execute("update kapps_db.saas_suscripciones set periodo_fin=date_add(now(), interval 25 day) where id=%s", [self.sus])
+        cobro = self.cobro("inv_zzpost")
+        self.cur.execute("""insert into kapps_db.saas_pagos_prepago (kapp_id, suscripcion_id, plan_id, metodo, meses, monto, estado, plan_version_id, resuelto)
+                            values (%s,%s,%s,'sinpe_directo',3,36000,'pagado',%s,date_add(now(), interval 1 hour))""", [self.kapp, self.sus, self.pro["plan_id"], self.pro["id"]])
+        r = self.reembolso("plan", cobro, 12000)
+        with self.assertRaises(main.SaasError) as e:
+            self.accion("28", reembolso_id=r)
+        self.assertIn("pagos posteriores", str(e.exception))
+        self.assertEqual((self.fila("saas_reembolsos", r)["estado"], self.sus_fila()["version"]), ("solicitado", "PRO-v1"))
+        self.assertIsNotNone(self.sus_fila()["periodo_fin"])
+
+    def test_prepago_con_pago_posterior_no_se_aprueba(self):
+        columnas = "(kapp_id, suscripcion_id, plan_id, metodo, meses, monto, estado, plan_version_id)"
+        for _ in range(2):
+            self.cur.execute("insert into kapps_db.saas_pagos_prepago " + columnas + " values (%s,%s,%s,'sinpe_directo',1,12000,'pagado',%s)",
+                             [self.kapp, self.sus, self.pro["plan_id"], self.pro["id"]])
+            primero = primero if _ else self.cur.lastrowid
+        r = self.reembolso("prepago", primero, 12000)
+        with self.assertRaises(main.SaasError) as e:
+            self.accion("28", reembolso_id=r)
+        self.assertIn("pagos posteriores", str(e.exception))
+        self.assertEqual(self.fila("saas_reembolsos", r)["estado"], "solicitado")
+
+    def lotes_acumulados(self, previo_dias=3, nuevo_dias=30):
+        """Lote A (compra anterior) extendido por la compra B: A.vence = B.vence y su movimiento guarda el vencimiento anterior."""
+        self.cur.execute("select date_add(utc_timestamp(), interval %s day) v", [previo_dias])
+        previo = self.cur.fetchone()["v"]
+        self.cur.execute("select date_add(utc_timestamp(), interval %s day) v", [nuevo_dias])
+        nuevo = self.cur.fetchone()["v"]
+        compra = self.compra("pi_zzacum")
+        b = self.lote(mensajes=100, usados=0, reservados=100, compra=compra)
+        a = self.lote(mensajes=100, usados=40, reservados=0)
+        self.cur.execute("update kapps_db.saas_wa_lotes set vence=%s where id=%s", [nuevo, b])
+        self.cur.execute("update kapps_db.saas_wa_lotes set vence=%s where id=%s", [nuevo, a])
+        self.cur.execute("""insert into kapps_db.saas_wa_movimientos (lote_id, kapp_id, tipo, cantidad, fecha, vence_previo, lote_origen_id)
+                            values (%s,%s,'acumulacion',60,utc_timestamp(),%s,%s)""", [a, self.kapp, previo, b])
+        return compra, a, b, previo, nuevo
+
+    def test_aprobar_paquete_restituye_el_vencimiento_de_lo_que_extendio(self):
+        compra, a, b, previo, nuevo = self.lotes_acumulados()
+        r = self.reembolso("paquete", compra, 1200, b, 100)
+        self.accion("28", reembolso_id=r)
+        self.assertEqual(self.fila("saas_wa_lotes", a)["vence"], previo)  # vuelve a vencer cuando le tocaba
+        self.assertEqual(self.fila("saas_wa_lotes", b)["mensajes"], 0)
+
+    def test_si_otra_compra_lo_extendio_despues_se_conserva_la_fecha_nueva(self):
+        compra, a, b, previo, nuevo = self.lotes_acumulados()
+        self.cur.execute("update kapps_db.saas_wa_lotes set vence=date_add(%s, interval 15 day) where id=%s", [nuevo, a])  # una compra posterior
+        posterior = self.fila("saas_wa_lotes", a)["vence"]
+        r = self.reembolso("paquete", compra, 1200, b, 100)
+        self.accion("28", reembolso_id=r)
+        self.assertEqual(self.fila("saas_wa_lotes", a)["vence"], posterior)
+
+    def test_rechazar_no_toca_los_vencimientos(self):
+        compra, a, b, previo, nuevo = self.lotes_acumulados()
+        r = self.reembolso("paquete", compra, 1200, b, 100)
+        self.accion("29", reembolso_id=r, motivo="No procede")
+        self.assertEqual(self.fila("saas_wa_lotes", a)["vence"], nuevo)
 
     # ---------- la pestaña ----------
     def vista(self):

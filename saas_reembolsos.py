@@ -8,8 +8,9 @@ APROBAR (efectos en la misma transacción; si ONVO falla al cancelar la suscripc
   plan, prepago . la suscripción de ONVO se cancela sin dejarla cobrando (saas_onvo.cancelar_seguro; antes se libera su programación) y la KAPP pasa a la versión
                   publicada de Free, sin borrar nada (planes.aplicar_version desactiva solo lo que excede los límites de Free, como una degradación); el lote de
                   mensajes incluidos se cierra al instante (movimiento `vencimiento`).
-  diferencia ... la KAPP vuelve de inmediato a la versión anterior (si sigue en la que subió), se libera la programación de ONVO (la suscripción queda al
-                  precio anterior, porque el precio nuevo solo estaba programado para la siguiente renovación) y el cambio queda `anulado`. El lote de incluidos lo
+  diferencia ... la KAPP vuelve de inmediato a la versión anterior (si sigue en la que subió), se el cambio queda `anulado` con onvo_programar=1: admin NO toca
+                  programaciones de ONVO; el reintento de tx (cambio_plan.reintentar_programaciones / programar_precio) libera la programación vieja y programa el precio
+                  de la versión anterior (normal, o los meses de promoción que queden si su instantánea aún rige). El lote de incluidos lo
                   recompone tx (whatsapp_saldo.asegurar_ciclo al ver otra versión) en el siguiente envío o consulta de saldo.
 RECHAZAR: exige un motivo; el paquete descongela sus mensajes (reservados -= n, movimiento `descongelacion`). El rechazo es definitivo.
 EL DINERO: ONVO documenta la API de reembolsos (POST /v1/refunds {paymentIntentId, amount}; estados pending, succeeded y failed), así que `reembolsar_onvo`
@@ -68,12 +69,26 @@ def _lote(cur, r):
     return cur.fetchone()
 
 
+def _restituir_vencimientos(cur, r, lote):
+    """Deshace la acumulación que esta compra hizo: los lotes cuyo vencimiento extendió vuelven al anterior, salvo que otra compra posterior ya los
+    haya extendido otra vez (entonces conservan la fecha más nueva)."""
+    cur.execute("""select lote_id, vence_previo from kapps_db.saas_wa_movimientos where kapp_id=%s and tipo='acumulacion' and lote_origen_id=%s
+                      and vence_previo is not null order by id""", [r["kapp_id"], lote["id"]])
+    for m in cur.fetchall():
+        cur.execute("select id, vence from kapps_db.saas_wa_lotes where id=%s for update", [m["lote_id"]])
+        otro = cur.fetchone()
+        if otro and otro["vence"] == lote["vence"]:
+            cur.execute("update kapps_db.saas_wa_lotes set vence=%s where id=%s", [m["vence_previo"], otro["id"]])
+
+
 def _retirar_mensajes(cur, r):
     lote, n = _lote(cur, r), int(r["mensajes"] or 0)
     if lote and n:
         cur.execute("update kapps_db.saas_wa_lotes set reservados=greatest(reservados-%s,0), mensajes=greatest(mensajes-%s,0) where id=%s", [n, n, lote["id"]])
         cur.execute("""insert into kapps_db.saas_wa_movimientos (lote_id, kapp_id, tipo, cantidad, fecha) values (%s,%s,'reembolso',%s,utc_timestamp())""",
                     [lote["id"], r["kapp_id"], n])
+    if lote:
+        _restituir_vencimientos(cur, r, lote)
     cur.execute("update kapps_db.saas_compras_paquete set estado='reembolsado' where id=%s and kapp_id=%s", [r["referencia_id"], r["kapp_id"]])
 
 
@@ -115,7 +130,32 @@ def _suscripcion(cur, kapp_id):
     return cur.fetchone()
 
 
+def _hay_pagos_posteriores(cur, r):
+    """Mismo criterio que tx/saas/retracto.pagos_posteriores: otro pago de plan después de este (extensión prepago, renovación, otro método)."""
+    if r["concepto"] == "plan":
+        cur.execute("select id, fecha from kapps_db.saas_cobros where id=%s and kapp_id=%s", [r["referencia_id"], r["kapp_id"]])
+        c = cur.fetchone()
+        if not c:
+            return False
+        cur.execute("""select count(*) n from kapps_db.saas_cobros where kapp_id=%s and id>%s and concepto in ('plan','prepago','diferencia') and alerta=0 and monto>0""",
+                    [r["kapp_id"], c["id"]])
+        n = cur.fetchone()["n"]
+        cur.execute("select count(*) n from kapps_db.saas_pagos_prepago where kapp_id=%s and estado='pagado' and coalesce(resuelto, creado)>%s", [r["kapp_id"], c["fecha"]])
+        return bool(cur.fetchone()["n"] or n)
+    cur.execute("select id, coalesce(resuelto, creado) fecha from kapps_db.saas_pagos_prepago where id=%s and kapp_id=%s", [r["referencia_id"], r["kapp_id"]])
+    p = cur.fetchone()
+    if not p:
+        return False
+    cur.execute("select count(*) n from kapps_db.saas_pagos_prepago where kapp_id=%s and estado='pagado' and id>%s", [r["kapp_id"], p["id"]])
+    n = cur.fetchone()["n"]
+    cur.execute("select count(*) n from kapps_db.saas_cobros where kapp_id=%s and concepto in ('plan','diferencia') and alerta=0 and monto>0 and fecha>%s", [r["kapp_id"], p["fecha"]])
+    return bool(cur.fetchone()["n"] or n)
+
+
 def _a_free(cur, r):
+    if _hay_pagos_posteriores(cur, r):
+        raise ReembolsoError("Este pago tiene pagos posteriores de la KAPP: pasarla a Free perdería lo que pagó después. Gestiónelo a mano "
+                             "(rechace la solicitud o ajuste los pagos) y avise al cliente. No se cambió nada")
     sus = _suscripcion(cur, r["kapp_id"])
     if not sus:
         return "La KAPP ya no tiene suscripción (es Legado): solo falta devolver el dinero."
@@ -143,17 +183,11 @@ def _revertir_diferencia(cur, r):
     anterior = saas_planes.version_por_id(cur, cambio["desde_version_id"])
     if not anterior or anterior["estado"] == "borrador":
         raise ReembolsoError("La versión anterior del plan ya no se puede aplicar. No se cambió nada")
-    if sus["onvo_schedule_id"]:
-        if not os.getenv("ONVO_SECRET_KEY"):
-            raise ReembolsoError("ONVO no está configurado (falta ONVO_SECRET_KEY): no se puede liberar la programación de precio. No se cambió nada")
-        try:
-            saas_onvo.liberar_programacion(sus["onvo_schedule_id"])
-        except saas_onvo.OnvoError as e:
-            raise ReembolsoError("ONVO no liberó la programación de precio (código %s). No se cambió nada; intente de nuevo" % e.status)
     saas_planes.aplicar_version(cur, r["kapp_id"], anterior["id"], "activa")
-    cur.execute("update kapps_db.saas_suscripciones set onvo_schedule_id=null, promo_snapshot=null where id=%s", [sus["id"]])
-    cur.execute("update kapps_db.saas_cambios_plan set estado='anulado', onvo_programar=0, resuelto=now() where id=%s", [cambio["id"]])
-    cur.execute("delete from kapps_db.saas_cobros where kapp_id=%s and onvo_id like 'prog-%%' and alerta=1", [r["kapp_id"]])
+    # la programación de ONVO la corrige tx: la subida queda `anulado` con onvo_programar=1 y su reintento programa el precio de la versión anterior
+    cur.execute("update kapps_db.saas_cambios_plan set estado='anulado', onvo_programar=%s, resuelto=now() where id=%s",
+                [1 if sus["onvo_subscription_id"] else 0, cambio["id"]])
+    cur.execute("delete from kapps_db.saas_cobros where kapp_id=%s and onvo_id=%s and alerta=1", [r["kapp_id"], "prog-c%d" % cambio["id"]])
     return ""
 
 
@@ -195,7 +229,7 @@ def rechazar(cur, d, correo):
     cur.execute("update kapps_db.saas_reembolsos set estado='rechazado', motivo=%s, resuelto=now(), resuelto_por=%s where id=%s",
                 [motivo, str(d.get("_actor") or "admin")[:80], r["id"]])
     correo(cur, r["kapp_id"], "No pudimos aprobar su retracto",
-           "Hola.\n\nNo pudimos aprobar su retracto de %s. Motivo: %s%s\n\nSi no está de acuerdo, escríbanos y lo revisamos.\n\nKAPPS.me" % (
+           "Hola.\n\nNo pudimos aprobar su retracto de %s. Motivo: %s%s\n\nSi cree que es un error, responda a este correo.\n\nKAPPS.me" % (
                _titulo(r), motivo, ". Los mensajes sin usar volvieron a su saldo." if r["concepto"] == "paquete" else ""))
     return ""
 
@@ -215,6 +249,13 @@ def marcar_hecho(cur, d, correo):
         return "Esa solicitud ya estaba marcada como hecha: no se cambió nada"
     if r["estado"] != "aprobado":
         raise ReembolsoError("Solo se marca como hecho un reembolso aprobado (esta está %s)" % r["estado"])
+    if r["onvo_refund_id"]:  # ONVO ya tiene un reembolso: devolverlo a mano además lo pagaría dos veces, salvo que ONVO diga que falló
+        try:
+            estado = (saas_onvo.obtener_reembolso(r["onvo_refund_id"]) or {}).get("status") if os.getenv("ONVO_SECRET_KEY") else None
+        except saas_onvo.OnvoError:
+            estado = None
+        if estado != "failed":
+            raise ReembolsoError("ONVO ya tiene un reembolso para esta solicitud (%s) y no consta que haya fallado: use «Consultar» en vez de devolverlo a mano" % r["onvo_refund_id"])
     _hecho(cur, r, str(d.get("_actor") or "admin"), " ".join(str(d.get("referencia") or "").split()), correo)
     return ""
 
@@ -272,6 +313,7 @@ def reembolsar_onvo(cur, d, correo):
     if estado == "succeeded":
         _hecho(cur, r, actor, refund_id, correo)
         return ""
-    if estado == "failed":
-        raise ReembolsoError("ONVO reportó que el reembolso falló (%s). Devuelva el dinero a mano y use «Marcar hecho»" % ((resp or {}).get("failureReason") or "sin detalle"))
+    if estado == "failed":  # se suelta el id (y se confirma): así «Marcar hecho» vuelve a ser posible
+        cur.execute("update kapps_db.saas_reembolsos set onvo_refund_id=null where id=%s", [r["id"]])
+        return "ONVO reportó que el reembolso falló (%s). Devuelva el dinero a mano y use «Marcar hecho»" % ((resp or {}).get("failureReason") or "sin detalle")
     return "ONVO recibió el reembolso y lo está procesando (%s). Pulse «Reembolsar por ONVO» de nuevo en unos minutos para ver el resultado" % (estado or "pendiente")
