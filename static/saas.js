@@ -153,8 +153,10 @@
       var motivo = window.prompt('Motivo del rechazo (se envía al cliente por correo):', '');
       return motivo === null ? null : { saas_accion: '29', motivo: motivo };
     }, 'Retracto rechazado');
+    var bOnvo = fila.querySelector('.saas-reembolso-onvo');
     accion('.saas-reembolso-onvo', { saas_accion: '31' }, 'Reembolso enviado a ONVO',
-      '¿Enviar o consultar el reembolso en ONVO? El dinero se devuelve al cliente por el mismo medio de pago.');
+      bOnvo && bOnvo.dataset.fallido ? 'Un reembolso anterior falló en ONVO. Verifique que no se haya devuelto a mano. ¿Crear otro reembolso en ONVO?'
+        : '¿Enviar o consultar el reembolso en ONVO? El dinero se devuelve al cliente por el mismo medio de pago.');
     accion('.saas-reembolso-hecho', function () {
       var ref = window.prompt('Ya devolví el dinero a mano. Referencia del reembolso (opcional):', '');
       return ref === null ? null : { saas_accion: '30', referencia: ref };

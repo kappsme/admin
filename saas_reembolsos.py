@@ -70,14 +70,15 @@ def _lote(cur, r):
 
 
 def _restituir_vencimientos(cur, r, lote):
-    """Deshace la acumulación que esta compra hizo: los lotes cuyo vencimiento extendió vuelven al anterior, salvo que otra compra posterior ya los
-    haya extendido otra vez (entonces conservan la fecha más nueva)."""
-    cur.execute("""select lote_id, vence_previo from kapps_db.saas_wa_movimientos where kapp_id=%s and tipo='acumulacion' and lote_origen_id=%s
+    """Deshace la acumulación que esta compra hizo: los lotes cuyo vencimiento extendió vuelven al anterior, salvo que otra compra posterior los haya
+    extendido otra vez (un movimiento `acumulacion` posterior en ese lote): entonces conservan la fecha más nueva."""
+    cur.execute("""select id, lote_id, vence_previo from kapps_db.saas_wa_movimientos where kapp_id=%s and tipo='acumulacion' and lote_origen_id=%s
                       and vence_previo is not null order by id""", [r["kapp_id"], lote["id"]])
     for m in cur.fetchall():
-        cur.execute("select id, vence from kapps_db.saas_wa_lotes where id=%s for update", [m["lote_id"]])
+        cur.execute("select id from kapps_db.saas_wa_lotes where id=%s for update", [m["lote_id"]])
         otro = cur.fetchone()
-        if otro and otro["vence"] == lote["vence"]:
+        cur.execute("select count(*) n from kapps_db.saas_wa_movimientos where lote_id=%s and tipo='acumulacion' and id>%s", [m["lote_id"], m["id"]])
+        if otro and not cur.fetchone()["n"]:  # si una compra posterior extendió ese lote (aunque también haya extendido el de esta), su fecha es de ella
             cur.execute("update kapps_db.saas_wa_lotes set vence=%s where id=%s", [m["vence_previo"], otro["id"]])
 
 
@@ -249,6 +250,8 @@ def marcar_hecho(cur, d, correo):
         return "Esa solicitud ya estaba marcada como hecha: no se cambió nada"
     if r["estado"] != "aprobado":
         raise ReembolsoError("Solo se marca como hecho un reembolso aprobado (esta está %s)" % r["estado"])
+    if r["onvo_incierto"]:
+        raise ReembolsoError("No sabemos si ONVO creó el reembolso: use «Reintentar» (misma llave, no se duplica) para confirmarlo antes de devolver nada a mano")
     if r["onvo_refund_id"]:  # ONVO ya tiene un reembolso: devolverlo a mano además lo pagaría dos veces, salvo que ONVO diga que falló
         try:
             estado = (saas_onvo.obtener_reembolso(r["onvo_refund_id"]) or {}).get("status") if os.getenv("ONVO_SECRET_KEY") else None
@@ -294,6 +297,8 @@ def reembolsar_onvo(cur, d, correo):
     if not os.getenv("ONVO_SECRET_KEY"):
         raise ReembolsoError("ONVO no está configurado (falta ONVO_SECRET_KEY): devuelva el dinero a mano y use «Marcar hecho»")
     actor = str(d.get("_actor") or "admin")
+    fallidos = [x for x in (r["onvo_refunds_fallidos"] or "").split(",") if x]
+    llave = "kapps-reembolso-%d" % r["id"] + ("-%d" % len(fallidos) if fallidos else "")  # cada intento nuevo tras un fallo definitivo usa llave nueva
     try:
         if r["onvo_refund_id"]:
             resp = saas_onvo.obtener_reembolso(r["onvo_refund_id"])
@@ -302,18 +307,23 @@ def reembolsar_onvo(cur, d, correo):
             if not intent:
                 raise ReembolsoError("Este pago no se puede reembolsar por la API de ONVO (no tiene un intent de ONVO: SINPE con comprobante o cobro provisional). "
                                      "Devuelva el dinero a mano y use «Marcar hecho»")
-            resp = saas_onvo.crear_reembolso(intent, int((Decimal(str(r["monto"])) * 100).to_integral_value()), "kapps-reembolso-%d" % r["id"])
+            resp = saas_onvo.crear_reembolso(intent, int((Decimal(str(r["monto"])) * 100).to_integral_value()), llave)
             if not isinstance(resp, dict) or not resp.get("id"):
                 raise ReembolsoError("ONVO no devolvió el id del reembolso: revise el panel de ONVO antes de reintentar")
-            cur.execute("update kapps_db.saas_reembolsos set onvo_refund_id=%s where id=%s", [str(resp["id"])[:80], r["id"]])
+            cur.execute("update kapps_db.saas_reembolsos set onvo_refund_id=%s, onvo_incierto=0 where id=%s", [str(resp["id"])[:80], r["id"]])
     except saas_onvo.OnvoError as e:
+        if not r["onvo_refund_id"] and (e.status == 0 or e.status >= 500):  # no sabemos si ONVO lo creó: se confirma la marca y se reintenta con la MISMA llave
+            cur.execute("update kapps_db.saas_reembolsos set onvo_incierto=1 where id=%s", [r["id"]])
+            return ("No sabemos si ONVO creó el reembolso (código %s). Pulse «Reintentar»: usa la misma llave y no se duplica. "
+                    "No lo devuelva a mano todavía" % e.status)
         raise ReembolsoError("ONVO no aceptó el reembolso (código %s). Revise el pago en el panel de ONVO; si hay que devolverlo a mano use «Marcar hecho»" % e.status)
     estado = (resp or {}).get("status") if isinstance(resp, dict) else None
     refund_id = str(resp.get("id") or r["onvo_refund_id"] or "") if isinstance(resp, dict) else r["onvo_refund_id"]
     if estado == "succeeded":
         _hecho(cur, r, actor, refund_id, correo)
         return ""
-    if estado == "failed":  # se suelta el id (y se confirma): así «Marcar hecho» vuelve a ser posible
-        cur.execute("update kapps_db.saas_reembolsos set onvo_refund_id=null where id=%s", [r["id"]])
-        return "ONVO reportó que el reembolso falló (%s). Devuelva el dinero a mano y use «Marcar hecho»" % ((resp or {}).get("failureReason") or "sin detalle")
-    return "ONVO recibió el reembolso y lo está procesando (%s). Pulse «Reembolsar por ONVO» de nuevo en unos minutos para ver el resultado" % (estado or "pendiente")
+    if estado == "failed":  # el id fallido se conserva en el historial de la fila, y se suelta el vigente: así «Marcar hecho» vuelve a ser posible
+        cur.execute("update kapps_db.saas_reembolsos set onvo_refund_id=null, onvo_incierto=0, onvo_refunds_fallidos=%s where id=%s",
+                    [",".join(fallidos + [refund_id])[-255:], r["id"]])
+        return "ONVO reportó que el reembolso falló (%s). Devuelva el dinero a mano y use «Marcar hecho»; si prefiere reintentar por ONVO, verifique antes que no se haya devuelto a mano" % ((resp or {}).get("failureReason") or "sin detalle")
+    return "ONVO recibió el reembolso y lo está procesando (%s). Pulse «Consultar» en unos minutos para ver el resultado" % (estado or "pendiente")

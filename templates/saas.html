@@ -444,9 +444,13 @@
 								{% if r.onvo_refund_id %}
 								<span class="saas-ayuda">Reembolso en ONVO: pendiente</span>
 								<button type="button" class="btn btn-primary btn-sm saas-reembolso-onvo">Consultar</button>
+								{% elif r.onvo_incierto %}
+								<span class="saas-ayuda">No sabemos si ONVO lo creó</span>
+								<button type="button" class="btn btn-primary btn-sm saas-reembolso-onvo">Reintentar</button>
 								{% else %}
-								<button type="button" class="btn btn-primary btn-sm saas-reembolso-onvo">Reembolsar por ONVO</button>
+								<button type="button" class="btn btn-primary btn-sm saas-reembolso-onvo" {% if r.onvo_refunds_fallidos %}data-fallido="1"{% endif %}>Reembolsar por ONVO</button>
 								<button type="button" class="btn btn-secondary btn-sm saas-reembolso-hecho">Marcar hecho</button>
+								{% if r.onvo_refunds_fallidos %}<small class="saas-ayuda">Falló en ONVO: <code>{{ r.onvo_refunds_fallidos }}</code></small>{% endif %}
 								{% endif %}
 								{% endif %}
 							</td>
