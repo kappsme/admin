@@ -38,6 +38,60 @@ def cancelar_suscripcion(sub_id):
     return _api("DELETE", "/subscriptions/%s" % sub_id)
 
 
+VIVAS = ("active", "trialing", "past_due", "unpaid", "incomplete")  # estados de ONVO en que la suscripción todavía puede cobrar
+
+
+def obtener_suscripcion(sub_id):
+    return _api("GET", "/subscriptions/%s" % sub_id)
+
+
+def cancelar_seguro(sub_id):
+    """Cierra una suscripción de ONVO sin dejarla cobrando (igual que tx/saas/cambio_plan._cancelar_en_onvo): primero consulta y solo cancela si
+    sigue viva; si cancelar falla con 400/404/409 vuelve a consultar y, si ya no cobra, no hay nada más que hacer. Sin estado informado lanza
+    ValueError (no se sabe si cobra). Un error de ONVO distinto se propaga."""
+    def estado():
+        try:
+            valor = (obtener_suscripcion(sub_id) or {}).get("status")
+        except OnvoError as e:
+            if e.status == 404:
+                return "canceled"
+            raise
+        if not valor:
+            raise ValueError("ONVO no informó el estado de la suscripción")
+        return valor
+    if estado() not in VIVAS:
+        return
+    try:
+        cancelar_suscripcion(sub_id)
+    except OnvoError as e:
+        if e.status not in (400, 404, 409) or estado() in VIVAS:
+            raise
+
+
+def liberar_programacion(programacion_id):
+    """La programación termina y el cargo recurrente sigue cobrando sus ítems actuales (el precio de hoy). 400/404/409 = ya no estaba activa."""
+    try:
+        return _api("POST", "/subscription-schedules/%s/release" % programacion_id, {})
+    except OnvoError as e:
+        if e.status not in (400, 404, 409):
+            raise
+
+
+def obtener_factura(factura_id):
+    """GET /invoices/{id}: la renovación trae `paymentIntentId`, el pago que se reembolsa (documentado en el OpenAPI de ONVO)."""
+    return _api("GET", "/invoices/%s" % factura_id)
+
+
+def crear_reembolso(payment_intent_id, monto_centimos, idempotencia):
+    """POST /refunds {paymentIntentId, amount, reason} (https://docs.onvopay.com/payments/refunds; OpenAPI: Refund). Estado: pending | succeeded | failed."""
+    return _api("POST", "/refunds", {"paymentIntentId": payment_intent_id, "amount": int(monto_centimos), "reason": "requested_by_customer"},
+                idempotencia=idempotencia)
+
+
+def obtener_reembolso(refund_id):
+    return _api("GET", "/refunds/%s" % refund_id)
+
+
 def crear_producto(nombre):
     return _api("POST", "/products", {"name": nombre})["id"]
 

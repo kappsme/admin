@@ -14,6 +14,7 @@ import json
 from decimal import Decimal, InvalidOperation
 import saas_planes
 import saas_onvo
+import saas_reembolsos
 import correo
 
 # ENV Variables
@@ -1808,6 +1809,16 @@ def saas_comprobante(pago_id):
         cursor.close(); mysqlConn.close()
 
 
+def _saas_reembolso(accion):
+    """Acciones 28 a 31 (Reembolsos): la lógica vive en saas_reembolsos.py; sus errores se devuelven al navegador como los demás SaasError."""
+    def ejecutar(cur, d):
+        try:
+            return accion(cur, d, _saas_correo_kapp)
+        except saas_reembolsos.ReembolsoError as e:
+            raise SaasError(str(e)) from None
+    return ejecutar
+
+
 SAAS_ACCIONES = {"1": _saas_editor_viejo, "2": _saas_editor_viejo, "3": _saas_editor_viejo, "4": _saas_editor_viejo,
                  "5": _saas_asignar_plan, "6": _saas_pasar_legado, "7": _saas_addon_kapp, "8": _saas_extender_gracia, "9": _saas_guardar_gracia,
                  "10": _saas_aprobar_pago, "11": _saas_rechazar_pago,
@@ -1815,7 +1826,9 @@ SAAS_ACCIONES = {"1": _saas_editor_viejo, "2": _saas_editor_viejo, "3": _saas_ed
                  "16": _saas_paquete_nuevo, "17": _saas_paquete_guardar, "18": _saas_paquete_publicar, "19": _saas_paquete_venta,
                  "20": _saas_precio_guardar, "21": _saas_precio_publicar, "22": _saas_precio_quitar,
                  "23": _saas_promo_guardar, "24": _saas_promo_publicar, "25": _saas_promo_retirar,
-                 "26": _saas_terminos_guardar, "27": _saas_terminos_publicar}
+                 "26": _saas_terminos_guardar, "27": _saas_terminos_publicar,
+                 "28": _saas_reembolso(saas_reembolsos.aprobar), "29": _saas_reembolso(saas_reembolsos.rechazar),
+                 "30": _saas_reembolso(saas_reembolsos.marcar_hecho), "31": _saas_reembolso(saas_reembolsos.reembolsar_onvo)}
 
 
 def _saas_catalogo(cursor):
@@ -1855,6 +1868,17 @@ def _saas_catalogo(cursor):
             "claves_limite": SAAS_CLAVES_LIMITE, "claves_booleanas": SAAS_CLAVES_BOOLEANAS, "estados": SAAS_ESTADOS}
 
 
+def _saas_reembolsos_lista(cursor):
+    """Solicitudes de retracto: las que esperan decisión primero, luego las aprobadas por devolver, y después el resto (las más recientes de cada grupo arriba)."""
+    cursor.execute("""select r.id, r.kapp_id, k.clave, k.name negocio, r.concepto, r.version_codigo, r.monto, r.estado, r.motivo, r.razon, r.mensajes, r.onvo_refund_id,
+                             date_format(r.solicitado,'%Y-%m-%d %H:%i') solicitado, date_format(r.pagado,'%Y-%m-%d') pagado_el,
+                             datediff(curdate(), date(r.pagado)) dias,
+                             coalesce(nullif(trim(concat(coalesce(a.name,''),' ',coalesce(a.lastname,''))),''), a.username) solicitante, a.email correo
+                        from kapps_db.saas_reembolsos r left join kapps_db.kapps k on k.id=r.kapp_id left join kapps_db.accounts a on a.id=r.cuenta_id
+                       order by field(r.estado,'solicitado','aprobado','hecho','rechazado'), r.id desc limit 300""")
+    return cursor.fetchall()
+
+
 @kapps_admin.route("/saas", methods=["GET"])
 def saas():
     mysqlConn = DBConn()
@@ -1891,10 +1915,11 @@ def saas():
                         left join kapps_db.saas_comprobantes c on c.pago_id=pp.id
                        where pp.metodo='sinpe_directo' and pp.estado='pendiente' order by pp.id""")
     pagos_pendientes = cursor.fetchall()
+    reembolsos = _saas_reembolsos_lista(cursor)
     cursor.close(); mysqlConn.close()
     return render_template("saas.html", planes=planes, addons=addons, suscripciones=suscripciones, **catalogo,
                            addons_susc=addons_susc, kapps_legado=kapps_legado, cobros=cobros, dias_gracia=fila["valor"] if fila else "7",
-                           sinpe_numero=sinpe.get("sinpe_numero", ""), sinpe_titular=sinpe.get("sinpe_titular", ""), pagos_pendientes=pagos_pendientes)
+                           sinpe_numero=sinpe.get("sinpe_numero", ""), sinpe_titular=sinpe.get("sinpe_titular", ""), pagos_pendientes=pagos_pendientes, reembolsos=reembolsos)
 
 
 @kapps_admin.route("/crud_saas", methods=["POST"])

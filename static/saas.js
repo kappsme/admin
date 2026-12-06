@@ -1,4 +1,4 @@
-// Pantalla «Planes SaaS»: cada formulario o botón envía su acción a /crud_saas (saas_accion 5 a 11 y el catálogo por versiones, 12 a 27; las acciones 1 a 4 del editor anterior ya no se usan).
+// Pantalla «Planes SaaS»: cada formulario o botón envía su acción a /crud_saas (saas_accion 5 a 11, el catálogo por versiones 12 a 27 y los reembolsos 28 a 31; las acciones 1 a 4 del editor anterior ya no se usan).
 (function () {
   var root = document.getElementById('saas-root');
   if (!root) return;
@@ -131,5 +131,33 @@
       if (motivo === null) return;
       enviar({ saas_accion: '11', pago_id: pago, motivo: motivo }, 'Pago rechazado').then(function (ok) { if (ok) recargar(); });
     });
+  });
+
+  // 28 a 31: retractos. Aprobar y rechazar (con motivo), reembolsar por ONVO y marcar hecho (devuelto a mano)
+  root.querySelectorAll('.saas-reembolso').forEach(function (fila) {
+    var id = fila.dataset.reembolsoId;
+    function accion(boton, payload, exito, confirmacion) {
+      var b = fila.querySelector(boton);
+      if (!b) return;
+      b.addEventListener('click', function () {
+        if (confirmacion && !window.confirm(confirmacion)) return;
+        var datos = typeof payload === 'function' ? payload() : payload;
+        if (datos === null) return;
+        datos.reembolso_id = id;
+        enviar(datos, exito).then(function (ok) { if (ok) recargar(); });
+      });
+    }
+    accion('.saas-reembolso-aprobar', { saas_accion: '28' }, 'Retracto aprobado',
+      '¿Aprobar el retracto #' + id + '? Se aplica el efecto (mensajes, plan) y se avisa al cliente por correo. Después falta devolver el dinero.');
+    accion('.saas-reembolso-rechazar', function () {
+      var motivo = window.prompt('Motivo del rechazo (se envía al cliente por correo):', '');
+      return motivo === null ? null : { saas_accion: '29', motivo: motivo };
+    }, 'Retracto rechazado');
+    accion('.saas-reembolso-onvo', { saas_accion: '31' }, 'Reembolso enviado a ONVO',
+      '¿Crear el reembolso en ONVO? El dinero se devuelve al cliente por el mismo medio de pago.');
+    accion('.saas-reembolso-hecho', function () {
+      var ref = window.prompt('Ya devolví el dinero a mano. Referencia del reembolso (opcional):', '');
+      return ref === null ? null : { saas_accion: '30', referencia: ref };
+    }, 'Reembolso marcado como hecho');
   });
 })();

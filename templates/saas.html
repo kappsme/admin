@@ -14,7 +14,7 @@
 	</div>
 
 	<ul class="nav nav-tabs mb-3" id="saas-tabs" role="tablist">
-		{% for id, titulo in [('planes','Planes'),('paquetes','Paquetes'),('precios','Precios por plan'),('promociones','Promociones'),('terminos','Términos'),('suscripciones','Suscripciones'),('cobros','Cobros'),('pagos','Pagos por aprobar'),('parametros','Parámetros')] %}
+		{% for id, titulo in [('planes','Planes'),('paquetes','Paquetes'),('precios','Precios por plan'),('promociones','Promociones'),('terminos','Términos'),('suscripciones','Suscripciones'),('cobros','Cobros'),('pagos','Pagos por aprobar'),('reembolsos','Reembolsos'),('parametros','Parámetros')] %}
 		<li class="nav-item" role="presentation">
 			<button class="nav-link {{ 'active' if loop.first }}" id="tab-{{ id }}" data-bs-toggle="tab" data-bs-target="#panel-{{ id }}" type="button"
 				role="tab" aria-controls="panel-{{ id }}" aria-selected="{{ 'true' if loop.first else 'false' }}">{{ titulo }}</button>
@@ -409,6 +409,45 @@
 						</tr>
 						{% else %}
 						<tr><td colspan="8" class="saas-ayuda">No hay pagos por aprobar.</td></tr>
+						{% endfor %}
+					</tbody>
+				</table>
+			</div>
+		</div>
+
+		<!-- REEMBOLSOS (retractos pedidos por los clientes) -->
+		<div class="tab-pane fade" id="panel-reembolsos" role="tabpanel" aria-labelledby="tab-reembolsos">
+			<p class="saas-ayuda">Retracto de 8 días naturales (Ley N.º 7472, art. 40). Las solicitudes pendientes van primero. «Aprobar» aplica el efecto (paquete: retira los mensajes congelados; plan: cancela en ONVO y pasa a Free sin borrar datos; cambio de plan: vuelve a la versión anterior). Después, «Reembolsar por ONVO» devuelve el dinero por la API de ONVO o, si no se puede, devuélvalo a mano y use «Marcar hecho».</p>
+			<div class="table-responsive">
+				<table class="tx-tabla" id="reembolsos-tabla">
+					<thead><tr><th>Solicitud</th><th>KAPP</th><th>Concepto</th><th>Versión</th><th class="num">Monto</th><th class="num">Días desde la compra</th><th>Solicitante</th><th>Razón</th><th>Estado</th><th>Acciones</th></tr></thead>
+					<tbody>
+						{% for r in reembolsos %}
+						<tr class="saas-reembolso" data-reembolso-id="{{ r.id }}" data-estado="{{ r.estado }}">
+							<td>#{{ r.id }}<br><small>{{ r.solicitado }}</small></td>
+							<td><b>{{ r.negocio or '—' }}</b> <small>{{ '[' ~ r.clave ~ ']' if r.clave }}</small></td>
+							<td>{{ {'paquete': 'Paquete de WhatsApp', 'plan': 'Plan (primer pago)', 'diferencia': 'Cambio de plan (diferencia)', 'prepago': 'Plan por adelantado'}.get(r.concepto, r.concepto) }}{% if r.mensajes %}<br><small>{{ r.mensajes }} mensajes sin usar</small>{% endif %}</td>
+							<td>{{ r.version_codigo or '—' }}</td>
+							<td class="num">₡{{ '{:,.0f}'.format(r.monto).replace(',', '.') }}</td>
+							<td class="num">{{ r.dias if r.dias is not none else '—' }}</td>
+							<td>{{ r.solicitante or '—' }}{% if r.correo %}<br><small>{{ r.correo }}</small>{% endif %}</td>
+							<td>{{ r.razon or '—' }}</td>
+							<td>{% if r.estado == 'solicitado' %}<span class="tx-pil error">Por decidir</span>
+								{% elif r.estado == 'aprobado' %}<span class="tx-pil">Aprobado: falta devolver el dinero</span>{% if r.onvo_refund_id %}<br><small><code>{{ r.onvo_refund_id }}</code></small>{% endif %}
+								{% elif r.estado == 'hecho' %}<span class="tx-pil ok">Reembolsado</span>{% if r.onvo_refund_id %}<br><small><code>{{ r.onvo_refund_id }}</code></small>{% endif %}
+								{% else %}<span class="tx-pil">Rechazado</span>{% if r.motivo %}<br><small>{{ r.motivo }}</small>{% endif %}{% endif %}</td>
+							<td class="acciones">
+								{% if r.estado == 'solicitado' %}
+								<button type="button" class="btn btn-primary btn-sm saas-reembolso-aprobar">Aprobar</button>
+								<button type="button" class="btn btn-secondary btn-sm saas-reembolso-rechazar">Rechazar</button>
+								{% elif r.estado == 'aprobado' %}
+								<button type="button" class="btn btn-primary btn-sm saas-reembolso-onvo">Reembolsar por ONVO</button>
+								<button type="button" class="btn btn-secondary btn-sm saas-reembolso-hecho">Marcar hecho</button>
+								{% endif %}
+							</td>
+						</tr>
+						{% else %}
+						<tr><td colspan="10" class="saas-ayuda">No hay solicitudes de retracto.</td></tr>
 						{% endfor %}
 					</tbody>
 				</table>
