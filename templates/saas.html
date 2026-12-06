@@ -374,7 +374,7 @@
 							<td>{{ c.fecha }}</td>
 							<td><b>{{ c.negocio or '—' }}</b> <small>{{ '[' ~ c.clave ~ ']' if c.clave }}</small></td>
 							<td>{{ c.correo_factura or '—' }}</td>
-							<td>{{ c.tipo }}{% if c.alerta %} <span class="tx-pil error" title="Cobro de una suscripción cancelada o degradada: reembolso manual">reembolso manual</span>{% endif %}</td>
+							<td>{{ c.tipo }}{% if c.alerta %}{% if c.onvo_id.startswith('prog-') %} <span class="tx-pil error" title="El precio nuevo no quedó programado en ONVO (cambio de plan o fin de promoción): revisar la programación en ONVO">revisar programación ONVO</span>{% else %} <span class="tx-pil error" title="Cobro de una suscripción cancelada o degradada: reembolso manual">reembolso manual</span>{% endif %}{% endif %}</td>
 							<td class="num">{{ '{:,.2f}'.format(c.monto) }} {{ c.moneda }}</td>
 							<td><code>{{ c.onvo_id }}</code></td>
 						</tr>
