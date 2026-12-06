@@ -5,7 +5,10 @@ sobre una solicitud ya resuelta no cambia nada y avisa cómo quedó.
 
 APROBAR (efectos en la misma transacción; si ONVO falla al cancelar la suscripción no cambia nada y se puede reintentar):
   paquete ...... los mensajes congelados se retiran del lote (mensajes -= n, reservados -= n, movimiento `reembolso`) y la compra pasa a `reembolsado`.
-  plan, prepago . la suscripción de ONVO se cancela sin dejarla cobrando (saas_onvo.cancelar_seguro; antes se libera su programación) y la KAPP pasa a la versión
+  prepago ...... cada pago SINPE prepago abre su propio plazo (spec §6.4); solo se retracta el ÚLTIMO pago de la KAPP (los anteriores, con pagos posteriores, se
+                  gestionan a mano). Se reembolsa ESE pago y periodo_fin se acorta los meses que compró (`_retractar_prepago`): si todavía queda tiempo pagado el plan
+                  sigue como está (nada de Free, ni lotes, ni ONVO); si no queda nada pagado, se hace lo mismo que con un plan (siguiente línea).
+  plan, prepago . (sin nada pagado que conservar) la suscripción de ONVO se cancela sin dejarla cobrando (saas_onvo.cancelar_seguro; antes se libera su programación) y la KAPP pasa a la versión
                   publicada de Free, sin borrar nada (planes.aplicar_version desactiva solo lo que excede los límites de Free, como una degradación); el lote de
                   mensajes incluidos se cierra al instante (movimiento `vencimiento`).
   diferencia ... la KAPP vuelve de inmediato a la versión anterior (si sigue en la que subió), se el cambio queda `anulado` con onvo_programar=1: admin NO toca
@@ -173,6 +176,26 @@ def _a_free(cur, r):
     return ""
 
 
+def _retractar_prepago(cur, r):
+    """Aprobar el retracto del último pago prepago: quita de periodo_fin los meses de ESE pago. Si aún queda tiempo pagado (periodo_fin > ahora) la KAPP
+    conserva su plan y solo cambia la fecha; si no queda nada, pasa a Free como un primer pago (`_a_free`). Devuelve (aviso, nuevo_fin|None)."""
+    if _hay_pagos_posteriores(cur, r):  # mismo bloqueo que _a_free, antes de tocar nada
+        raise ReembolsoError("Este pago tiene pagos posteriores de la KAPP: quitarle sus meses perdería lo que pagó después. Gestiónelo a mano "
+                             "(rechace la solicitud o ajuste los pagos) y avise al cliente. No se cambió nada")
+    cur.execute("select meses from kapps_db.saas_pagos_prepago where id=%s and kapp_id=%s", [r["referencia_id"], r["kapp_id"]])
+    pago = cur.fetchone()
+    sus = _suscripcion(cur, r["kapp_id"])
+    if pago and sus and not sus["onvo_subscription_id"] and sus["periodo_fin"]:
+        meses = int(pago["meses"])
+        cur.execute("select date_sub(periodo_fin, interval %s month) nuevo, date_sub(periodo_fin, interval %s month) > now() resta from kapps_db.saas_suscripciones where id=%s",
+                    [meses, meses, sus["id"]])
+        f = cur.fetchone()
+        if f["resta"]:
+            cur.execute("update kapps_db.saas_suscripciones set periodo_fin=%s where id=%s", [f["nuevo"], sus["id"]])
+            return "", f["nuevo"]
+    return _a_free(cur, r), None
+
+
 def _revertir_diferencia(cur, r):
     cur.execute("select onvo_id from kapps_db.saas_cobros where id=%s and kapp_id=%s", [r["referencia_id"], r["kapp_id"]])
     cobro = cur.fetchone()
@@ -199,10 +222,12 @@ def aprobar(cur, d, correo):
     r = _bloquear(cur, d)
     if r["estado"] != "solicitado":
         return "Esa solicitud ya está %s: no se cambió nada" % r["estado"]
-    aviso = ""
+    aviso, nuevo_fin = "", None
     if r["concepto"] == "paquete":
         _retirar_mensajes(cur, r)
-    elif r["concepto"] in ("plan", "prepago"):
+    elif r["concepto"] == "prepago":
+        aviso, nuevo_fin = _retractar_prepago(cur, r)
+    elif r["concepto"] == "plan":
         aviso = _a_free(cur, r)
     elif r["concepto"] == "diferencia":
         aviso = _revertir_diferencia(cur, r)
@@ -211,6 +236,7 @@ def aprobar(cur, d, correo):
            "Hola.\n\nAprobamos su retracto de %s. Le reembolsaremos %s por el mismo medio de pago; puede tardar unos días en reflejarse.%s\n\nVerá el reembolso en Cuenta.\n\nKAPPS.me" % (
                _titulo(r), colones(r["monto"]),
                " Los mensajes sin usar ya salieron de su saldo." if r["concepto"] == "paquete" else
+               " Le quitamos los meses de ese pago: su plan queda pagado hasta el %s; no se borró ningún dato." % nuevo_fin.strftime("%d/%m/%Y") if nuevo_fin else
                " Su plan volvió a Free; no se borró ningún dato." if r["concepto"] in ("plan", "prepago") else
                " Su plan volvió a la versión anterior; no se borró ningún dato."))
     return aviso

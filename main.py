@@ -1445,9 +1445,19 @@ def _saas_aprobar_pago(cur, d):  # 10
         raise error
     cur.execute("select periodo_fin from kapps_db.saas_suscripciones where id=%s", [pago["suscripcion_id"]])
     fin = cur.fetchone()["periodo_fin"]
-    _saas_correo_kapp(cur, pago["kapp_id"], "Su pago por SINPE fue aprobado",
-                      "Hola.\n\nAprobamos su pago por SINPE de %d %s. Su plan Pro queda pagado hasta el %s.\n\nKAPPS.me" % (
-                          pago["meses"], "mes" if pago["meses"] == 1 else "meses", fin.strftime("%d/%m/%Y") if fin else ""))
+    d = saas_planes.precio_con_iva(cur, pago["monto"])
+    cop = lambda v: "₡" + "{:,.0f}".format(v).replace(",", ".")
+    pct = str(d["porcentaje"]).rstrip("0").rstrip(".") if "." in str(d["porcentaje"]) else str(d["porcentaje"])
+    # recibo del pago (spec §6.3): monto con IVA desglosado, qué cubre, retracto y canal de reclamos
+    _saas_correo_kapp(cur, pago["kapp_id"], "Recibo: su pago por SINPE fue aprobado",
+                      "Hola.\n\nAprobamos su pago por SINPE de %d %s por %s con IVA incluido (base %s + IVA %s, %s %%). Su plan Pro queda pagado hasta el %s. "
+                      "No se renueva solo ni se le cobra nada más automáticamente.\n\n"
+                      "Derecho de retracto: puede retractarse dentro de 8 días naturales desde hoy; se le reembolsa solo este pago, previa aprobación del equipo de KAPPS. "
+                      "Pídalo desde Cuenta (botón «Retractarme») o respondiendo a este correo. Esta compra se rige por la Ley N.º 7472 de Promoción de la Competencia "
+                      "y Defensa Efectiva del Consumidor y su Reglamento, la Ley N.º 8968 y la Ley N.º 9635. Para cualquier reclamo, sin costo, responda a este correo.\n\n"
+                      "Recibo de pago por adelantado N.º %d.\n\nKAPPS.me" % (
+                          pago["meses"], "mes" if pago["meses"] == 1 else "meses", cop(d["total"]), cop(d["base"]), cop(d["iva"]), pct,
+                          fin.strftime("%d/%m/%Y") if fin else "", pago["id"]))
 
 
 def _saas_rechazar_pago(cur, d):  # 11

@@ -632,6 +632,43 @@ class TestReembolsos(unittest.TestCase):
         self.assertEqual(self.llamadas, [])
         self.assertEqual(self.fila("saas_pagos_prepago", pago)["estado"], "pagado")  # el pago queda en el historial
 
+    def pago_prepago(self, meses, monto=None, resuelto="now()"):
+        self.cur.execute("""insert into kapps_db.saas_pagos_prepago (kapp_id, suscripcion_id, plan_id, metodo, meses, monto, estado, plan_version_id, resuelto)
+                            values (%s,%s,%s,'sinpe_directo',%s,%s,'pagado',%s,""" + resuelto + ")",
+                         [self.kapp, self.sus, self.pro["plan_id"], meses, monto or 12000 * meses, self.pro["id"]])
+        return self.cur.lastrowid
+
+    def test_prepago_extension_acorta_periodo_fin_y_no_pasa_a_free(self):
+        """Spec §6.4 (I-2): cada pago prepago tiene su plazo. Retractar la extensión reembolsa SOLO ese pago y le quita sus meses a periodo_fin."""
+        self.cur.execute("update kapps_db.saas_suscripciones set periodo_fin=date_add(now(), interval 4 month) where id=%s", [self.sus])
+        self.cur.execute("select date_add(now(), interval 1 month) esperado")
+        esperado = self.cur.fetchone()["esperado"]
+        self.pago_prepago(1, resuelto="date_sub(now(), interval 20 day)")
+        extension = self.pago_prepago(3)
+        r = self.reembolso("prepago", extension, 36000)
+        self.assertEqual(self.accion("28", reembolso_id=r), "")
+        s = self.sus_fila()
+        self.assertEqual(s["version"], "PRO-v1")  # sigue en Pro: queda el mes que ya pagó antes
+        self.assertLess(abs((s["periodo_fin"] - esperado).total_seconds()), 5)
+        self.assertEqual((self.fila("saas_reembolsos", r)["estado"], self.llamadas), ("aprobado", []))
+        self.assertEqual(self.fila("saas_pagos_prepago", extension)["estado"], "pagado")
+        self.assertEqual(self.movimientos("vencimiento"), [])  # los incluidos del plan no se tocan
+        (correo,) = self.correos()
+        self.assertIn("queda pagado hasta el %s" % esperado.strftime("%d/%m/%Y"), correo[2])
+        self.assertNotIn("volvió a Free", correo[2])
+
+    def test_prepago_ultimo_pago_sin_nada_mas_pagado_pasa_a_free(self):
+        """Un pago nuevo después de que lo anterior venció: quitarle sus meses no deja nada pagado, igual que un primer pago."""
+        self.cur.execute("update kapps_db.saas_suscripciones set periodo_fin=date_add(now(), interval 1 month) where id=%s", [self.sus])
+        self.pago_prepago(1, resuelto="date_sub(now(), interval 3 month)")  # venció hace tiempo
+        nuevo = self.pago_prepago(1)
+        r = self.reembolso("prepago", nuevo, 12000)
+        self.accion("28", reembolso_id=r)
+        s = self.sus_fila()
+        self.assertEqual((s["version"], s["periodo_fin"]), ("FREE-v1", None))
+        (correo,) = self.correos()
+        self.assertIn("volvió a Free", correo[2])
+
     def test_plan_sin_free_publicado_no_aprueba(self):
         self.cur.execute("update kapps_db.saas_plan_versiones set estado='borrador' where codigo='FREE-v1'")
         r = self.reembolso("plan", self.cobro("inv_zz4"), 12000)

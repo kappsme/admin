@@ -286,7 +286,8 @@ def aplicar_version(cur, kapp_id, version_id, estado="activa"):
         raise ValueError(f"Versión de plan inexistente: {version_id}")
     if version["estado"] == "borrador":
         raise ValueError(f"La versión {version['codigo']} está en borrador: no se puede asignar")
-    cur.execute("select id from kapps_db.saas_suscripciones where kapp_id=%s", [kapp_id])
+    cur.execute("""select s.id, s.estado, s.ciclo_ancla, p.codigo plan_previo from kapps_db.saas_suscripciones s
+                     left join kapps_db.saas_planes p on p.id=s.plan_id where s.kapp_id=%s""", [kapp_id])
     existente = cur.fetchone()
     if existente:
         sid = existente["id"]
@@ -300,8 +301,25 @@ def aplicar_version(cur, kapp_id, version_id, estado="activa"):
         cur.execute("insert into kapps_db.saas_suscripciones (kapp_id, plan_id, plan_version_id, estado, valores_previos) values (%s,%s,%s,%s,%s)",
                     [kapp_id, version["plan_id"], version["id"], estado, previos])
         sid = cur.lastrowid
+    _ciclo_ancla(cur, sid, version, estado, existente)
     sincronizar_kapp(cur, kapp_id)
     return sid
+
+
+def _ciclo_ancla(cur, sid, version, estado, previa):
+    """Ancla del ciclo de los mensajes de WhatsApp incluidos (spec 4.2): el día (de Costa Rica; la conexión trabaja en -06:00) en que un plan de pago
+    (cualquiera que no sea Free, aunque admin lo asigne a precio 0) pasó a regir, o en que admin lo asignó. Un plan de pago que sustituye a otro plan de pago
+    vigente (activa, morosa o cancelada_fin_periodo, con ancla) conserva su ancla: el ciclo no se mueve por cambiar de versión ni por extender un prepago.
+    Free la borra, para que la próxima contratación empiece una nueva. `previa` es la fila de la suscripción antes del cambio (None si es nueva)."""
+    if version["plan_codigo"] == "free":
+        cur.execute("update kapps_db.saas_suscripciones set ciclo_ancla=null where id=%s", [sid])
+        return
+    if estado != "activa":
+        return
+    sigue = (previa and previa["ciclo_ancla"] and previa["estado"] in ("activa", "morosa", "cancelada_fin_periodo")
+             and previa["plan_previo"] not in (None, "free"))
+    if not sigue:
+        cur.execute("update kapps_db.saas_suscripciones set ciclo_ancla=curdate() where id=%s", [sid])
 
 
 def aplicar_plan(cur, kapp_id, codigo, estado="activa"):

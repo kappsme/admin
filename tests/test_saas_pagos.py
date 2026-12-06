@@ -292,6 +292,21 @@ class TestAccionesConCobroVivo(unittest.TestCase):
             f = self.fila()
             self.assertEqual((f["codigo"], f["estado"], f["onvo_subscription_id"]), ("free", "activa", None), estado)
 
+    def ancla(self):
+        self.cur.execute("select ciclo_ancla from kapps_db.saas_suscripciones where kapp_id=%s", [self.kapp])
+        return self.cur.fetchone()["ciclo_ancla"]
+
+    def test_asignar_un_plan_de_pago_escribe_el_ancla_del_ciclo_de_whatsapp(self):
+        """M-1 (spec 4.2): el ciclo de los mensajes incluidos se ancla al día en que admin asignó el plan de pago; Free la borra."""
+        self.cur.execute("select curdate() hoy")
+        hoy = self.cur.fetchone()["hoy"]
+        self.assertEqual(self.ancla(), hoy)  # aplicar_plan("pro") del montaje
+        self.asignar("free")
+        self.assertIsNone(self.ancla())
+        self.cur.execute("update kapps_db.saas_suscripciones set ciclo_ancla='2026-01-15' where kapp_id=%s", [self.kapp])  # resto viejo
+        self.asignar("pro")
+        self.assertEqual(self.ancla(), hoy)
+
     def test_pasar_a_legado_con_tarjeta_viva_la_cancela_en_onvo(self):
         self.tarjeta("activa")
         self.legado()
